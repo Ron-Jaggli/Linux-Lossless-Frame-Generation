@@ -109,6 +109,7 @@ private:
     void* fp_map_ = nullptr;
     std::vector<uint8_t> prev_fp_;
     bool have_prev_fp_ = false;
+    bool scene_cut_ = false; // last unique frame was a scene cut / huge jump
 
     std::unordered_map<pw_buffer*, vk::ImportedImage> imports_;
 

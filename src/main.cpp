@@ -246,7 +246,7 @@ static int run(const Options& opts) {
                                          /*hdr=*/false);
                 if (fg.interpolating() && lease.seq != last_fg_seq) {
                     last_fg_seq = lease.seq;
-                    fg.generate(ctx, lease.image);
+                    fg.generate(ctx, lease.image, lease.scene_cut);
                 }
             }
             pool.releaseRead(lease);

@@ -93,10 +93,12 @@ int FramePool::acquireWrite() {
     return 0; // unreachable
 }
 
-void FramePool::publish(int index, uint64_t seq, double t_capture) {
+void FramePool::publish(int index, uint64_t seq, double t_capture,
+                        bool scene_cut) {
     std::unique_lock lock(mutex_);
     slots_[index].seq = seq;
     slots_[index].t_capture = t_capture;
+    slots_[index].scene_cut = scene_cut;
     latest_ = index;
 }
 
@@ -112,6 +114,7 @@ FramePool::ReadLease FramePool::acquireRead() {
     lease.height = height_;
     lease.seq = slots_[latest_].seq;
     lease.t_capture = slots_[latest_].t_capture;
+    lease.scene_cut = slots_[latest_].scene_cut;
     return lease;
 }
 

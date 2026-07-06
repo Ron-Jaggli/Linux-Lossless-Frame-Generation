@@ -22,6 +22,7 @@ public:
         uint32_t width = 0, height = 0;
         uint64_t seq = 0;
         double t_capture = 0.0;
+        bool scene_cut = false; // frame differs drastically from the previous
     };
 
     bool create(Context& ctx, VkFormat format, uint32_t width, uint32_t height);
@@ -34,7 +35,7 @@ public:
     // slots there is always one that is neither published nor being read.
     int acquireWrite();
     VkImage image(int index) const { return slots_[index].image; }
-    void publish(int index, uint64_t seq, double t_capture);
+    void publish(int index, uint64_t seq, double t_capture, bool scene_cut);
 
     // Reader side (render thread). Returns the latest published frame, or
     // an empty lease (index == -1) when nothing has been published yet.
@@ -53,6 +54,7 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint64_t seq = 0;
         double t_capture = 0.0;
+        bool scene_cut = false;
     };
 
     void destroySlotsLocked();

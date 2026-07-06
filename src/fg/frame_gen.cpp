@@ -266,7 +266,7 @@ bool FrameGen::recordCopyIn(vk::Context&, VkImage src_frame, int hold_slot) {
     return true;
 }
 
-bool FrameGen::generate(vk::Context& ctx, VkImage src_frame) {
+bool FrameGen::generate(vk::Context& ctx, VkImage src_frame, bool scene_cut) {
     if (!ctx_backend_)
         return false;
 
@@ -334,12 +334,16 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame) {
     slot_start_ = now;
 
     display_slots_.clear();
-    if (fidx_ > 0) {
-        display_slots_.push_back(holds_[cur_hold_].image); // previous real
-        for (auto& d : dest_)
-            display_slots_.push_back(d.image);             // interpolated
-    } else {
+    if (fidx_ == 0) {
         display_slots_.push_back(holds_[next_hold].image); // first frame: real
+    } else {
+        display_slots_.push_back(holds_[cur_hold_].image); // previous real
+        // Across a scene cut the interpolated frames are melted garbage — drop
+        // them and show the reals, so the cut is a clean hard switch. We still
+        // ran the backend above to keep the timeline in lockstep.
+        if (!scene_cut)
+            for (auto& d : dest_)
+                display_slots_.push_back(d.image);         // interpolated
     }
     have_pair_ = true;
     cur_hold_ = next_hold;

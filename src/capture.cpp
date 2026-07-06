@@ -437,7 +437,7 @@ void Capture::handleProcess() {
         if (unique)
             uniques_.fetch_add(1);
         if (unique || !dedup_.load())
-            pool_->publish(idx, ++publish_seq_, t_cap);
+            pool_->publish(idx, ++publish_seq_, t_cap, scene_cut_);
     }
     pw_stream_queue_buffer(stream_, last);
 }
@@ -679,6 +679,13 @@ bool Capture::readFingerprint() {
         // fingerprint pixels, and a false "unique" merely wastes compute while
         // a false "duplicate" freezes the output.
         unique = changed >= 2;
+        // Scene cut / huge jump: when most of the frame changes at once, the
+        // two frames are not motion-adjacent and interpolating between them
+        // produces melting/ghosting artifacts. Flag it so frame generation can
+        // skip interpolation across the cut. (Tunable; ~45% of the thumbnail.)
+        scene_cut_ = changed > int(N_PX * 45 / 100);
+    } else {
+        scene_cut_ = false;
     }
     prev_fp_.assign(px, px + N_BYTES);
     have_prev_fp_ = true;

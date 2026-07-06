@@ -53,7 +53,7 @@ public:
     // off backend generation for the (previous, current) pair, waits for the
     // interpolated frames, and updates the display sequence (previous real +
     // interpolated frames) to be paced out over the next source interval.
-    bool generate(vk::Context& ctx, VkImage src_frame);
+    bool generate(vk::Context& ctx, VkImage src_frame, bool scene_cut);
 
     // Presents one frame of the current display sequence, chosen by how far
     // we are through the source interval — real for the first 1/mult, then
