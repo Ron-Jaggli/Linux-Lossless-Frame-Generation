@@ -75,9 +75,9 @@ private:
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
 
-    uint64_t idx_ = 1;   // next timeline value the app will signal
+    uint64_t idx_ = 1;   // next timeline value the app will signal (lockstep
+                         // with the backend's own idx, both start at 1)
     uint64_t fidx_ = 0;  // real source-frame counter
-    bool have_prev_ = false;
 };
 
 } // namespace lsfg

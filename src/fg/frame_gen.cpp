@@ -157,7 +157,6 @@ bool FrameGen::openInterpolation(vk::Context& ctx, uint32_t width,
 
     idx_ = 1;
     fidx_ = 0;
-    have_prev_ = false;
     logInfo(TAG, "interpolation ready: %ux%u, %dx (%d interpolated/frame)",
             width, height, multiplier_, multiplier_ - 1);
     return true;
@@ -190,20 +189,12 @@ bool FrameGen::recordCopyIn(vk::Context&, VkImage src_frame) {
     blit.srcOffsets[1] = {int32_t(width_), int32_t(height_), 1};
     blit.dstSubresource = blit.srcSubresource;
     blit.dstOffsets[1] = {int32_t(width_), int32_t(height_), 1};
-    // The captured pool image is published in TRANSFER_SRC_OPTIMAL.
+    // The captured pool image is published in TRANSFER_SRC_OPTIMAL. Leave the
+    // source in TRANSFER_DST_OPTIMAL after the copy, as the lsfg-vk layer does
+    // — the backend reads it through its own imported image/layout.
     vkCmdBlitImage(cmd_, src_frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                    VK_FILTER_LINEAR);
-
-    // Hand the image to the backend in GENERAL layout (it samples/reads it).
-    VkImageMemoryBarrier to_gen = to_dst;
-    to_gen.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    to_gen.dstAccessMask = 0;
-    to_gen.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    to_gen.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &to_gen);
     vkEndCommandBuffer(cmd_);
     return true;
 }
@@ -214,15 +205,16 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame,
     if (!ctx_backend_)
         return false;
 
-    // Schedule backend generation for the (previous, current) source pair,
-    // then signal the timeline once the new source frame is copied in.
-    if (have_prev_) {
-        try {
-            instance_->scheduleFrames(*ctx_backend_);
-        } catch (const std::exception& e) {
-            logError(TAG, "scheduleFrames failed: %s", e.what());
-            return false;
-        }
+    // Enqueue backend generation for this pair. Its prepass waits on the
+    // shared timeline reaching idx_ (our upcoming source signal) and signals
+    // the interpolated frames at idx_+1 .. idx_+(multiplier-1). The app and
+    // backend both start idx at 1 and advance by `multiplier` each frame, so
+    // they stay in lockstep — no warm-up signalling.
+    try {
+        instance_->scheduleFrames(*ctx_backend_);
+    } catch (const std::exception& e) {
+        logError(TAG, "scheduleFrames failed: %s", e.what());
+        return false;
     }
 
     recordCopyIn(ctx, src_frame);
@@ -247,23 +239,15 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame,
     vkWaitForFences(ctx.device, 1, &fence_, VK_TRUE, UINT64_MAX);
     vkResetFences(ctx.device, 1, &fence_);
 
-    if (!have_prev_) {
-        // Warm-up: only one source frame exists; present it as-is.
-        have_prev_ = true;
-        fidx_++;
-        idx_ += 1;
-        out_frames.push_back(src_frame);
-        return true;
-    }
-
     // Wait for the backend to finish all interpolated frames for this pair.
     const uint64_t final_value = idx_ + uint64_t(multiplier_ - 1);
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline_.semaphore;
     wi.pValues = &final_value;
-    if (vkWaitSemaphores(ctx.device, &wi, 200ull * 1000 * 1000) != VK_SUCCESS) {
-        logWarn(TAG, "timed out waiting for interpolated frames");
+    if (vkWaitSemaphores(ctx.device, &wi, 500ull * 1000 * 1000) != VK_SUCCESS) {
+        logWarn(TAG, "timed out waiting for interpolated frame %llu",
+                (unsigned long long)final_value);
         return false;
     }
 

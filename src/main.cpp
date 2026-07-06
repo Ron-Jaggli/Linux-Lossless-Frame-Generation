@@ -245,13 +245,12 @@ static int run(const Options& opts) {
                 if (fg.interpolating() && lease.seq != last_fg_seq) {
                     last_fg_seq = lease.seq;
                     if (fg.generate(ctx, lease.image, fg_frames)) {
+                        // Both the interpolated (dest) and real (pool) images
+                        // are handed over in TRANSFER_SRC_OPTIMAL.
                         for (VkImage img : fg_frames) {
-                            VkImageLayout lay =
-                                img == lease.image
-                                    ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-                                    : VK_IMAGE_LAYOUT_GENERAL;
-                            ok = renderer.presentImage(ctx, img, lease.width,
-                                                       lease.height, lay);
+                            ok = renderer.presentImage(
+                                ctx, img, lease.width, lease.height,
+                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                             if (!ok)
                                 break;
                         }
