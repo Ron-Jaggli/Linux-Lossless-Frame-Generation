@@ -19,14 +19,20 @@ bool Context::init(const Options& opts) {
         logError(TAG, "SDL_Init failed: %s", SDL_GetError());
         return false;
     }
-    window = SDL_CreateWindow("lsfg-cap", 1280, 720,
-                              SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
-                                  SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    // Overlay/takeover mode: a borderless, always-on-top surface that covers
+    // the screen so the interpolated output visually replaces the source
+    // (the same thing Lossless Scaling does in fullscreen — it can't modify
+    // the captured app, so it presents on top of it).
+    SDL_WindowFlags flags =
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (opts.overlay)
+        flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP;
+    window = SDL_CreateWindow("lsfg-cap", 1280, 720, flags);
     if (!window) {
         logError(TAG, "SDL_CreateWindow failed: %s", SDL_GetError());
         return false;
     }
-    if (opts.fullscreen)
+    if (opts.fullscreen || opts.overlay)
         SDL_SetWindowFullscreen(window, true);
 
     // --- instance ---

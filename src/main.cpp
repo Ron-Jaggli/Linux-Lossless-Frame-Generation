@@ -31,6 +31,7 @@ static void printUsage() {
         "usage: lsfg-cap [options]\n"
         "  -m, --multiplier N       frame-gen multiplier (parsed; active in milestone 3)\n"
         "  -f, --fullscreen         start fullscreen (F toggles at runtime)\n"
+        "      --overlay            borderless always-on-top fullscreen takeover\n"
         "      --present-mode M     fifo (vsync, default) | mailbox | immediate\n"
         "      --drm-test           run the black-frame test and exit with a verdict\n"
         "      --drm-test-seconds S sampling duration for --drm-test (default 12)\n"
@@ -91,6 +92,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"fg-probe", no_argument, nullptr, 1009},
         {"fg", no_argument, nullptr, 1010},
         {"flow-scale", required_argument, nullptr, 1011},
+        {"overlay", no_argument, nullptr, 1012},
         {"verbose", no_argument, nullptr, 'v'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
@@ -113,6 +115,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1009: opts.fg_probe = true; break;
         case 1010: opts.frame_gen = true; break;
         case 1011: opts.flow_scale = std::atof(optarg); break;
+        case 1012: opts.overlay = true; break;
         case 'h': printUsage(); return false;
         default: printUsage(); return false;
         }
@@ -224,15 +227,15 @@ static int run(const Options& opts) {
     uint64_t last_cap_frames = 0, last_unique = 0, last_presented = 0;
     uint64_t last_fg_seq = 0;
     bool verdict_logged = false;
-    std::vector<VkImage> fg_frames;
 
     while (!g_quit.load()) {
         pumpEvents(renderer);
         portal.pump();
 
         if (fg_active) {
-            // Interpolation path: drive the LSFG backend from unique frames
-            // and present real + interpolated frames in order.
+            // Interpolation path: on each new unique frame, drive the LSFG
+            // backend to build the paced display sequence; every iteration
+            // presents the temporally-correct frame from that sequence.
             auto lease = pool.acquireRead();
             if (lease.index >= 0) {
                 // Open the backend context once the source size is known.
@@ -241,32 +244,17 @@ static int run(const Options& opts) {
                     fg.openInterpolation(ctx, lease.width, lease.height,
                                          opts.multiplier, opts.flow_scale,
                                          /*hdr=*/false);
-                bool ok = true;
                 if (fg.interpolating() && lease.seq != last_fg_seq) {
                     last_fg_seq = lease.seq;
-                    if (fg.generate(ctx, lease.image, fg_frames)) {
-                        // Both the interpolated (dest) and real (pool) images
-                        // are handed over in TRANSFER_SRC_OPTIMAL.
-                        for (VkImage img : fg_frames) {
-                            ok = renderer.presentImage(
-                                ctx, img, lease.width, lease.height,
-                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                            if (!ok)
-                                break;
-                        }
-                    }
-                } else if (fg.interpolating()) {
-                    ok = renderer.presentImage(
-                        ctx, lease.image, lease.width, lease.height,
-                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    fg.generate(ctx, lease.image);
                 }
-                pool.releaseRead(lease);
-                if (!ok)
+            }
+            pool.releaseRead(lease);
+            if (fg.hasPair()) {
+                if (!fg.presentPaced(ctx, renderer))
                     break;
-            } else {
-                pool.releaseRead(lease);
-                if (!renderer.drawFrame()) // nothing captured yet
-                    break;
+            } else if (!renderer.drawFrame()) { // nothing captured yet
+                break;
             }
         } else if (!renderer.drawFrame()) {
             break;

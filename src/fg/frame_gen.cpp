@@ -2,6 +2,7 @@
 
 #include "log.hpp"
 #include "options.hpp"
+#include "renderer.hpp"
 #include "vk/context.hpp"
 
 #include <lsfg-vk-backend/lsfgvk.hpp>
@@ -86,6 +87,45 @@ bool FrameGen::load(const vk::Context& ctx, const Options& opts) {
     return true;
 }
 
+// ------------------------------------------------------------ hold images
+
+bool FrameGen::createHold(vk::Context& ctx, HoldImage& h) {
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt_;
+    ici.extent = {width_, height_, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(ctx.device, &ici, nullptr, &h.image) != VK_SUCCESS)
+        return false;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(ctx.device, h.image, &req);
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex =
+        ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mai.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(ctx.device, &mai, nullptr, &h.memory) != VK_SUCCESS ||
+        vkBindImageMemory(ctx.device, h.image, h.memory, 0) != VK_SUCCESS) {
+        destroyHold(ctx, h);
+        return false;
+    }
+    return true;
+}
+
+void FrameGen::destroyHold(vk::Context& ctx, HoldImage& h) {
+    if (h.image)
+        vkDestroyImage(ctx.device, h.image, nullptr);
+    if (h.memory)
+        vkFreeMemory(ctx.device, h.memory, nullptr);
+    h.image = VK_NULL_HANDLE;
+    h.memory = VK_NULL_HANDLE;
+}
+
 // ------------------------------------------------------------ context setup
 
 bool FrameGen::openInterpolation(vk::Context& ctx, uint32_t width,
@@ -97,8 +137,8 @@ bool FrameGen::openInterpolation(vk::Context& ctx, uint32_t width,
     width_ = width;
     height_ = height;
 
-    const VkFormat fmt =
-        hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    fmt_ = hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    const VkFormat fmt = fmt_;
 
     for (auto& s : source_) {
         if (!fg::createExportImage(ctx, width, height, fmt,
@@ -117,6 +157,9 @@ bool FrameGen::openInterpolation(vk::Context& ctx, uint32_t width,
     }
     if (!fg::createExportTimeline(ctx, 0, timeline_))
         return false;
+    for (auto& h : holds_)
+        if (!createHold(ctx, h))
+            return false;
 
     std::vector<int> destFds;
     destFds.reserve(dest_.size());
@@ -157,6 +200,10 @@ bool FrameGen::openInterpolation(vk::Context& ctx, uint32_t width,
 
     idx_ = 1;
     fidx_ = 0;
+    cur_hold_ = 0;
+    have_pair_ = false;
+    display_slots_.clear();
+    last_gen_time_ = 0.0;
     logInfo(TAG, "interpolation ready: %ux%u, %dx (%d interpolated/frame)",
             width, height, multiplier_, multiplier_ - 1);
     return true;
@@ -164,46 +211,66 @@ bool FrameGen::openInterpolation(vk::Context& ctx, uint32_t width,
 
 // ------------------------------------------------------------- generation
 
-// Records the blit of a captured frame into the current source slot.
-bool FrameGen::recordCopyIn(vk::Context&, VkImage src_frame) {
+// Records, into cmd_: a blit of the captured frame into the current source
+// slot (for the backend) and a second copy into hold slot `hold_slot` (a
+// stable, presentable copy of this real frame).
+bool FrameGen::recordCopyIn(vk::Context&, VkImage src_frame, int hold_slot) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd_, &bi);
-
-    VkImage dst = source_[fidx_ % 2].image;
-    VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    to_dst.srcAccessMask = 0;
-    to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_dst.image = dst;
-    to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &to_dst);
 
     VkImageBlit blit{};
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[1] = {int32_t(width_), int32_t(height_), 1};
     blit.dstSubresource = blit.srcSubresource;
     blit.dstOffsets[1] = {int32_t(width_), int32_t(height_), 1};
-    // The captured pool image is published in TRANSFER_SRC_OPTIMAL. Leave the
-    // source in TRANSFER_DST_OPTIMAL after the copy, as the lsfg-vk layer does
-    // — the backend reads it through its own imported image/layout.
-    vkCmdBlitImage(cmd_, src_frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
+
+    auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to,
+                       VkAccessFlags src, VkAccessFlags dst) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask = src;
+        b.dstAccessMask = dst;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b);
+    };
+
+    // 1. blit into the shared source image. Leave it TRANSFER_DST_OPTIMAL
+    //    afterwards, as the lsfg-vk layer does (the backend reads it via its
+    //    own imported image/layout).
+    VkImage src_img = source_[fidx_ % 2].image;
+    barrier(src_img, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdBlitImage(cmd_, src_frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, src_img,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                    VK_FILTER_LINEAR);
+
+    // 2. copy into the stable hold, ending in TRANSFER_SRC for presentation.
+    VkImage hold = holds_[hold_slot].image;
+    barrier(hold, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdBlitImage(cmd_, src_frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hold,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   VK_FILTER_LINEAR);
+    barrier(hold, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT);
+
     vkEndCommandBuffer(cmd_);
     return true;
 }
 
-bool FrameGen::generate(vk::Context& ctx, VkImage src_frame,
-                        std::vector<VkImage>& out_frames) {
-    out_frames.clear();
+bool FrameGen::generate(vk::Context& ctx, VkImage src_frame) {
     if (!ctx_backend_)
         return false;
+
+    const int next_hold = cur_hold_ ^ 1; // stable copy of this new real frame
 
     // Enqueue backend generation for this pair. Its prepass waits on the
     // shared timeline reaching idx_ (our upcoming source signal) and signals
@@ -217,7 +284,7 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame,
         return false;
     }
 
-    recordCopyIn(ctx, src_frame);
+    recordCopyIn(ctx, src_frame, next_hold);
 
     const uint64_t signal_value = idx_;
     VkTimelineSemaphoreSubmitInfo tl{
@@ -251,14 +318,52 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame,
         return false;
     }
 
-    // Present order: interpolated frames between prev and curr, then curr.
-    for (auto& d : dest_)
-        out_frames.push_back(d.image);
-    out_frames.push_back(src_frame);
+    // Build the display sequence to pace over the *next* source interval:
+    // [previous real, interp0, interp1, ...]. The interpolated frames sit
+    // temporally between the previous real (in holds_[cur_hold_]) and the new
+    // one (just copied into holds_[next_hold]); presenting them mid-interval
+    // is what turns 2x into visibly smoother motion. One source frame of
+    // display latency, as the milestone intends.
+    double now = nowSeconds();
+    if (last_gen_time_ > 0.0) {
+        double dt = now - last_gen_time_;
+        if (dt > 0.0 && dt < 0.5) // ignore pauses/seeks
+            interval_ = interval_ * 0.7 + dt * 0.3;
+    }
+    last_gen_time_ = now;
+    slot_start_ = now;
+
+    display_slots_.clear();
+    if (fidx_ > 0) {
+        display_slots_.push_back(holds_[cur_hold_].image); // previous real
+        for (auto& d : dest_)
+            display_slots_.push_back(d.image);             // interpolated
+    } else {
+        display_slots_.push_back(holds_[next_hold].image); // first frame: real
+    }
+    have_pair_ = true;
+    cur_hold_ = next_hold;
 
     idx_ += uint64_t(multiplier_);
     fidx_++;
     return true;
+}
+
+bool FrameGen::presentPaced(vk::Context& ctx, Renderer& renderer) {
+    if (!have_pair_ || display_slots_.empty())
+        return true;
+    const double span = interval_ > 1e-3 ? interval_ : 1.0 / 24.0;
+    double frac = (nowSeconds() - slot_start_) / span;
+    if (frac < 0.0)
+        frac = 0.0;
+    if (frac > 0.999)
+        frac = 0.999; // hold the last frame if the next real is late
+    size_t n = display_slots_.size();
+    size_t slot = size_t(frac * double(n));
+    if (slot >= n)
+        slot = n - 1;
+    return renderer.presentImage(ctx, display_slots_[slot], width_, height_,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 }
 
 void FrameGen::close(vk::Context& ctx) {
@@ -281,6 +386,8 @@ void FrameGen::close(vk::Context& ctx) {
         fg::destroyExportImage(ctx, s);
     for (auto& d : dest_)
         fg::destroyExportImage(ctx, d);
+    for (auto& h : holds_)
+        destroyHold(ctx, h);
     fg::destroyExportTimeline(ctx, timeline_);
 }
 

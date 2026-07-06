@@ -8,6 +8,7 @@ namespace lsfg {
 struct Options {
     int multiplier = 2;          // frame-gen multiplier (unused until milestone 3)
     bool fullscreen = false;
+    bool overlay = false;        // borderless, always-on-top, fullscreen takeover
     std::string present_mode = "fifo"; // fifo | mailbox | immediate
     bool drm_test = false;       // capture, measure brightness, report, exit
     double drm_test_seconds = 12.0;

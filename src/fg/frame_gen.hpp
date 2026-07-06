@@ -20,6 +20,7 @@ using Context = ContextImpl;
 namespace lsfg {
 
 struct Options;
+class Renderer;
 namespace vk {
 class Context;
 }
@@ -49,27 +50,44 @@ public:
     int multiplier() const { return multiplier_; }
 
     // Copies a freshly captured unique frame into the next source slot, kicks
-    // off backend generation for the (previous, current) pair, and waits for
-    // the interpolated frames. Fills `out_frames` with real+interpolated
-    // images to present in order (size == multiplier). Returns false on error.
-    bool generate(vk::Context& ctx, VkImage src_frame,
-                  std::vector<VkImage>& out_frames);
+    // off backend generation for the (previous, current) pair, waits for the
+    // interpolated frames, and updates the display sequence (previous real +
+    // interpolated frames) to be paced out over the next source interval.
+    bool generate(vk::Context& ctx, VkImage src_frame);
+
+    // Presents one frame of the current display sequence, chosen by how far
+    // we are through the source interval — real for the first 1/mult, then
+    // each interpolated frame in turn. Call every render iteration; FIFO
+    // paces it. This is the one-frame-delayed, temporally-even presentation.
+    bool presentPaced(vk::Context& ctx, Renderer& renderer);
+    bool hasPair() const { return have_pair_; }
 
     void close(vk::Context& ctx);
 
     static std::filesystem::path resolveDllPath(const std::string& explicit_path);
 
 private:
-    bool recordCopyIn(vk::Context& ctx, VkImage src_frame);
+    bool recordCopyIn(vk::Context& ctx, VkImage src_frame, int hold_slot);
 
     std::unique_ptr<lsfgvk::backend::Instance> instance_;
     lsfgvk::backend::Context* ctx_backend_ = nullptr;
 
     int multiplier_ = 2;
     uint32_t width_ = 0, height_ = 0;
+    VkFormat fmt_ = VK_FORMAT_R8G8B8A8_UNORM;
     std::array<fg::ExportImage, 2> source_;
     std::vector<fg::ExportImage> dest_;
     fg::ExportTimeline timeline_;
+
+    // Stable copies of the two most recent real frames (the pool recycles its
+    // images), so the previous real can be displayed while the next is
+    // captured. Presentable directly.
+    struct HoldImage {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+    };
+    std::array<HoldImage, 2> holds_;
+    int cur_hold_ = 0; // slot holding the most recent real
 
     VkCommandPool cmd_pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
@@ -78,6 +96,17 @@ private:
     uint64_t idx_ = 1;   // next timeline value the app will signal (lockstep
                          // with the backend's own idx, both start at 1)
     uint64_t fidx_ = 0;  // real source-frame counter
+
+    // Display sequence paced across a source interval: [prev real, interp0,
+    // interp1, ...] (size == multiplier).
+    std::vector<VkImage> display_slots_;
+    bool have_pair_ = false;
+    double slot_start_ = 0.0;   // when the current sequence began
+    double interval_ = 1.0 / 24.0; // smoothed source frame interval (seconds)
+    double last_gen_time_ = 0.0;
+
+    bool createHold(vk::Context& ctx, HoldImage& h);
+    void destroyHold(vk::Context& ctx, HoldImage& h);
 };
 
 } // namespace lsfg
