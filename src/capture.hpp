@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cadence.hpp"
 #include "vk/dmabuf_import.hpp"
 
 #include <atomic>
@@ -23,8 +24,15 @@ class FramePool;
 // PipeWire screencast consumer. Frame handling runs on PipeWire's loop
 // thread; every arriving frame is copied (DMA-BUF import + GPU blit, or SHM
 // staging upload) into the shared FramePool and fence-waited before the
-// PipeWire buffer is requeued. A 16x16 downscale probe measures mean
-// luminance for the DRM-black-frame test and general diagnostics.
+// PipeWire buffer is requeued.
+//
+// Duplicate detection: every frame is downscaled to a 48x27 fingerprint on
+// the GPU and compared on the CPU against the previous frame's fingerprint
+// (duplicate repaints are byte-identical, so the compare is near-exact).
+// Compositor damage metadata, when present, short-circuits duplicates before
+// any GPU work. Only unique frames are published to the pool; the duplicate
+// stream feeds the CadenceTracker to recover the true source frame rate.
+// The fingerprint also yields mean luminance for the DRM black-frame test.
 class Capture {
 public:
     bool start(vk::Context& ctx, vk::FramePool& pool, int pipewire_fd,
@@ -33,14 +41,16 @@ public:
 
     // polled by the main thread
     uint64_t frameCount() const { return frames_.load(); }
+    uint64_t uniqueCount() const { return uniques_.load(); }
     bool hasError() const { return error_flag_.load(); }
     bool isStreaming() const { return streaming_.load(); }
     double lastLuma() const { return last_luma_.load(); }
     double maxLuma() const { return max_luma_.load(); }
     uint64_t lumaSamples() const { return luma_samples_.load(); }
     bool usingDmaBuf() const { return negotiated_dmabuf_.load(); }
-    // probe every frame (DRM test) instead of every 30th
-    void setProbeEveryFrame(bool v) { probe_every_frame_.store(v); }
+    CadenceTracker::Snapshot cadence() { return cadence_.snapshot(); }
+    // when disabled, duplicates are published too (cadence still measured)
+    void setDedup(bool v) { dedup_.store(v); }
 
 private:
     // PipeWire callbacks (run on the PipeWire loop thread)
@@ -54,11 +64,12 @@ private:
     void handleProcess();
     bool processDmaBuf(pw_buffer* buf, int write_idx);
     bool processShm(pw_buffer* buf, int write_idx);
-    void recordPoolBlit(VkCommandBuffer cmd, VkImage src, int write_idx,
-                        bool probe);
-    void recordProbeFromPool(VkCommandBuffer cmd, VkImage pool_img);
+    void recordPoolBlit(VkCommandBuffer cmd, VkImage src, int write_idx);
+    void recordFingerprint(VkCommandBuffer cmd, VkImage pool_img);
     bool submitAndWait(VkCommandBuffer cmd);
-    void readProbe();
+    // reads the fingerprint back, updates luma stats, returns "content
+    // differs from the previous frame"
+    bool readFingerprint();
     void fallbackToShm();
 
     std::vector<const spa_pod*> buildFormatParams(spa_pod_builder* b,
@@ -91,11 +102,13 @@ private:
     VkDeviceMemory staging_mem_ = VK_NULL_HANDLE;
     void* staging_map_ = nullptr;
     size_t staging_size_ = 0;
-    VkImage probe_image_ = VK_NULL_HANDLE;
-    VkDeviceMemory probe_image_mem_ = VK_NULL_HANDLE;
-    VkBuffer probe_buf_ = VK_NULL_HANDLE;
-    VkDeviceMemory probe_buf_mem_ = VK_NULL_HANDLE;
-    void* probe_map_ = nullptr;
+    VkImage fp_image_ = VK_NULL_HANDLE;
+    VkDeviceMemory fp_image_mem_ = VK_NULL_HANDLE;
+    VkBuffer fp_buf_ = VK_NULL_HANDLE;
+    VkDeviceMemory fp_buf_mem_ = VK_NULL_HANDLE;
+    void* fp_map_ = nullptr;
+    std::vector<uint8_t> prev_fp_;
+    bool have_prev_fp_ = false;
 
     std::unordered_map<pw_buffer*, vk::ImportedImage> imports_;
 
@@ -106,17 +119,19 @@ private:
     bool is_dmabuf_ = false;
     uint64_t modifier_ = 0;
     bool import_failed_once_ = false;
+    uint64_t publish_seq_ = 0;
 
     // shared state
+    CadenceTracker cadence_;
     std::atomic<uint64_t> frames_{0};
+    std::atomic<uint64_t> uniques_{0};
+    std::atomic<bool> dedup_{true};
     std::atomic<bool> error_flag_{false};
     std::atomic<bool> streaming_{false};
     std::atomic<bool> negotiated_dmabuf_{false};
     std::atomic<double> last_luma_{-1.0};
     std::atomic<double> max_luma_{-1.0};
     std::atomic<uint64_t> luma_samples_{0};
-    std::atomic<bool> probe_every_frame_{false};
-    bool probe_pending_ = false;
 };
 
 } // namespace lsfg

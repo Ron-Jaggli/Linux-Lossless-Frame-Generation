@@ -19,6 +19,7 @@ add_executable(lsfg-cap
     src/main.cpp
     src/portal.cpp
     src/capture.cpp
+    src/cadence.cpp
     src/renderer.cpp
     src/vk/context.cpp
     src/vk/frame_pool.cpp

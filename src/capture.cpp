@@ -4,6 +4,7 @@
 #include "vk/context.hpp"
 #include "vk/frame_pool.hpp"
 
+#include <spa/buffer/meta.h>
 #include <spa/param/buffers.h>
 #include <spa/pod/builder.h>
 #include <spa/pod/iter.h>
@@ -18,8 +19,13 @@
 namespace lsfg {
 
 static const char* TAG = "capture";
-static constexpr uint32_t PROBE_SIZE = 16;
-static constexpr uint32_t PROBE_INTERVAL = 30;
+// 16:9 fingerprint for duplicate detection. Resolution matters: a talking
+// character's mouth is ~1-2% of frame width, so too coarse a thumbnail
+// averages that motion into the static background and misses genuinely unique
+// frames (reads as a frozen duplicate). 160x90 keeps small localized motion
+// detectable while readback stays trivial (~56 KB/frame).
+static constexpr uint32_t FP_W = 160;
+static constexpr uint32_t FP_H = 90;
 
 struct FormatMap {
     uint32_t spa;
@@ -191,10 +197,8 @@ std::vector<const spa_pod*> Capture::buildFormatParams(spa_pod_builder* b,
     if (allow_dmabuf_) {
         for (const auto& f : kFormats) {
             const auto& mods = modifiers_[f.vk];
-            if (mods.size() > 1)
+            if (!mods.empty())
                 pods.push_back(push(f.spa, mods.data(), mods.size()));
-            else if (mods.size() == 1)
-                pods.push_back(push(f.spa, mods.data(), 1));
         }
     }
     for (const auto& f : kFormats)
@@ -267,11 +271,12 @@ void Capture::handleFormatChanged(const spa_pod* param) {
     modifier_ = info.modifier;
     negotiated_dmabuf_.store(is_dmabuf_);
     import_failed_once_ = false;
+    have_prev_fp_ = false; // source changed; old fingerprint is meaningless
+    cadence_.reset();
 
-    logInfo(TAG, "format: %ux%u spa=%u %s%s rate=%u/%u", width_, height_,
-            spa_format_, is_dmabuf_ ? "DMA-BUF" : "SHM",
-            is_dmabuf_ ? "" : " (CPU copy path)", info.framerate.num,
-            info.framerate.denom);
+    logInfo(TAG, "format: %ux%u spa=%u %s rate=%u/%u", width_, height_,
+            spa_format_, is_dmabuf_ ? "DMA-BUF" : "SHM (CPU copy path)",
+            info.framerate.num, info.framerate.denom);
 
     clearImports();
 
@@ -287,13 +292,14 @@ void Capture::handleFormatChanged(const spa_pod* param) {
         return;
     }
 
-    // Announce buffer requirements + request header metadata (pts).
+    // Announce buffer requirements + request header (pts) and video-damage
+    // metadata. Damage lets us skip duplicates before any GPU work.
     uint8_t buf[1024];
     spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
     uint32_t data_types = is_dmabuf_
                               ? (1u << SPA_DATA_DmaBuf)
                               : ((1u << SPA_DATA_MemFd) | (1u << SPA_DATA_MemPtr));
-    const spa_pod* params[2];
+    const spa_pod* params[3];
     params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
         &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
         SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 2, 16),
@@ -302,7 +308,13 @@ void Capture::handleFormatChanged(const spa_pod* param) {
         &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
         SPA_POD_Id(SPA_META_Header), SPA_PARAM_META_size,
         SPA_POD_Int(sizeof(spa_meta_header))));
-    pw_stream_update_params(stream_, params, 2);
+    params[2] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
+        &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,
+        SPA_POD_Id(SPA_META_VideoDamage), SPA_PARAM_META_size,
+        SPA_POD_CHOICE_RANGE_Int(int(sizeof(spa_meta_region) * 16),
+                                 int(sizeof(spa_meta_region)),
+                                 int(sizeof(spa_meta_region) * 16))));
+    pw_stream_update_params(stream_, params, 3);
 }
 
 void Capture::fallbackToShm() {
@@ -376,26 +388,56 @@ void Capture::handleProcess() {
     spa_buffer* sb = last->buffer;
     spa_data* d0 = &sb->datas[0];
     bool corrupted = d0->chunk && (d0->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED);
+    if (corrupted || width_ == 0 || !pool_created_) {
+        pw_stream_queue_buffer(stream_, last);
+        return;
+    }
 
-    if (!corrupted && width_ > 0 && pool_created_) {
-        int idx = pool_->acquireWrite();
-        bool ok = d0->type == SPA_DATA_DmaBuf ? processDmaBuf(last, idx)
-                                              : processShm(last, idx);
-        if (ok) {
-            double t_cap = nowSeconds();
-            auto* h = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(
-                sb, SPA_META_Header, sizeof(spa_meta_header)));
-            if (h && h->pts > 0) {
-                // pts is CLOCK_MONOTONIC nanoseconds; sanity-check the domain
-                double pts_s = double(h->pts) * 1e-9;
-                if (std::abs(pts_s - t_cap) < 1.0)
-                    t_cap = pts_s;
+    frames_.fetch_add(1);
+    double t_cap = nowSeconds();
+    auto* h = static_cast<spa_meta_header*>(
+        spa_buffer_find_meta_data(sb, SPA_META_Header, sizeof(spa_meta_header)));
+    if (h && h->pts > 0) {
+        // pts is CLOCK_MONOTONIC nanoseconds; sanity-check the domain
+        double pts_s = double(h->pts) * 1e-9;
+        if (std::abs(pts_s - t_cap) < 1.0)
+            t_cap = pts_s;
+    }
+
+    // Compositor-reported zero damage: duplicate, no GPU work needed. Only
+    // trusted once we already hold a frame — a compositor that reports empty
+    // damage on the first buffer must not leave the pool permanently empty.
+    if (dedup_.load() && have_prev_fp_) {
+        spa_meta* dmg = spa_buffer_find_meta(sb, SPA_META_VideoDamage);
+        if (dmg) {
+            bool zero = true;
+            spa_meta_region* r;
+            spa_meta_for_each(r, dmg) {
+                if (!spa_meta_region_is_valid(r))
+                    break;
+                if (r->region.size.width > 0 && r->region.size.height > 0) {
+                    zero = false;
+                    break;
+                }
             }
-            uint64_t seq = frames_.fetch_add(1) + 1;
-            pool_->publish(idx, seq, t_cap);
-            if (probe_pending_)
-                readProbe();
+            if (zero) {
+                cadence_.onFrame(t_cap, false);
+                pw_stream_queue_buffer(stream_, last);
+                return;
+            }
         }
+    }
+
+    int idx = pool_->acquireWrite();
+    bool ok = d0->type == SPA_DATA_DmaBuf ? processDmaBuf(last, idx)
+                                          : processShm(last, idx);
+    if (ok) {
+        bool unique = readFingerprint();
+        cadence_.onFrame(t_cap, unique);
+        if (unique)
+            uniques_.fetch_add(1);
+        if (unique || !dedup_.load())
+            pool_->publish(idx, ++publish_seq_, t_cap);
     }
     pw_stream_queue_buffer(stream_, last);
 }
@@ -448,8 +490,7 @@ bool Capture::processDmaBuf(pw_buffer* buf, int write_idx) {
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &acquire);
 
-    bool probe = probe_every_frame_.load() || (frames_.load() % PROBE_INTERVAL) == 0;
-    recordPoolBlit(cmd_, it->second.image, write_idx, probe);
+    recordPoolBlit(cmd_, it->second.image, write_idx);
 
     // Release back to the compositor.
     VkImageMemoryBarrier release = acquire;
@@ -505,9 +546,6 @@ bool Capture::processShm(pw_buffer* buf, int write_idx) {
     vkCmdCopyBufferToImage(cmd_, staging_, dst,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    bool probe = probe_every_frame_.load() || (frames_.load() % PROBE_INTERVAL) == 0;
-    // recordPoolBlit handles the DST->SRC transition + probe; reuse it with
-    // src == dst is wrong, so inline the tail here.
     VkImageMemoryBarrier to_src = to_dst;
     to_src.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -516,17 +554,15 @@ bool Capture::processShm(pw_buffer* buf, int write_idx) {
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &to_src);
-    if (probe)
-        recordProbeFromPool(cmd_, dst);
+    recordFingerprint(cmd_, dst);
 
     vkEndCommandBuffer(cmd_);
     return submitAndWait(cmd_);
 }
 
 // Blits an already-transfer-src-ready source image into the pool slot and
-// optionally records the luminance probe.
-void Capture::recordPoolBlit(VkCommandBuffer cmd, VkImage src, int write_idx,
-                             bool probe) {
+// records the fingerprint downscale.
+void Capture::recordPoolBlit(VkCommandBuffer cmd, VkImage src, int write_idx) {
     VkImage dst = pool_->image(write_idx);
 
     VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -560,11 +596,10 @@ void Capture::recordPoolBlit(VkCommandBuffer cmd, VkImage src, int write_idx,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &to_src);
 
-    if (probe)
-        recordProbeFromPool(cmd, dst);
+    recordFingerprint(cmd, dst);
 }
 
-void Capture::recordProbeFromPool(VkCommandBuffer cmd, VkImage pool_img) {
+void Capture::recordFingerprint(VkCommandBuffer cmd, VkImage pool_img) {
     VkImageMemoryBarrier pb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     pb.srcAccessMask = 0;
     pb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -572,7 +607,7 @@ void Capture::recordProbeFromPool(VkCommandBuffer cmd, VkImage pool_img) {
     pb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     pb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     pb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    pb.image = probe_image_;
+    pb.image = fp_image_;
     pb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
@@ -582,9 +617,9 @@ void Capture::recordProbeFromPool(VkCommandBuffer cmd, VkImage pool_img) {
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[1] = {int32_t(width_), int32_t(height_), 1};
     blit.dstSubresource = blit.srcSubresource;
-    blit.dstOffsets[1] = {int32_t(PROBE_SIZE), int32_t(PROBE_SIZE), 1};
+    blit.dstOffsets[1] = {int32_t(FP_W), int32_t(FP_H), 1};
     vkCmdBlitImage(cmd, pool_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   probe_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   fp_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                    VK_FILTER_LINEAR);
 
     VkImageMemoryBarrier pb2 = pb;
@@ -598,10 +633,9 @@ void Capture::recordProbeFromPool(VkCommandBuffer cmd, VkImage pool_img) {
 
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {PROBE_SIZE, PROBE_SIZE, 1};
-    vkCmdCopyImageToBuffer(cmd, probe_image_,
-                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, probe_buf_, 1,
-                           &region);
+    region.imageExtent = {FP_W, FP_H, 1};
+    vkCmdCopyImageToBuffer(cmd, fp_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           fp_buf_, 1, &region);
 
     VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -609,23 +643,46 @@ void Capture::recordProbeFromPool(VkCommandBuffer cmd, VkImage pool_img) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr, 0,
                          nullptr);
-    probe_pending_ = true;
 }
 
-void Capture::readProbe() {
-    probe_pending_ = false;
-    const auto* px = static_cast<const uint8_t*>(probe_map_);
+bool Capture::readFingerprint() {
+    const auto* px = static_cast<const uint8_t*>(fp_map_);
+    constexpr size_t N_PX = FP_W * FP_H;
+    constexpr size_t N_BYTES = N_PX * 4;
+
     uint64_t sum = 0;
-    for (uint32_t i = 0; i < PROBE_SIZE * PROBE_SIZE; i++) {
-        // mean of the three color bytes; channel order irrelevant
+    for (size_t i = 0; i < N_PX; i++)
         sum += px[i * 4 + 0] + px[i * 4 + 1] + px[i * 4 + 2];
-    }
-    double luma = double(sum) / (PROBE_SIZE * PROBE_SIZE * 3);
+    double luma = double(sum) / (N_PX * 3);
     last_luma_.store(luma);
-    double prev = max_luma_.load();
-    if (luma > prev)
+    if (luma > max_luma_.load())
         max_luma_.store(luma);
     luma_samples_.fetch_add(1);
+
+    bool unique = true;
+    if (have_prev_fp_) {
+        // Count fingerprint pixels whose combined RGB change exceeds a floor.
+        // A true duplicate repaint is byte-identical; localized motion (even a
+        // small moving region in the 48x27 thumbnail) lights up a handful of
+        // pixels. Per-pixel RGB summing rejects per-channel dither (~1-2/chan)
+        // without averaging motion away the way a whole-frame mean does.
+        int changed = 0;
+        for (size_t i = 0; i < N_PX; i++) {
+            int dr = int(px[i * 4 + 0]) - int(prev_fp_[i * 4 + 0]);
+            int dg = int(px[i * 4 + 1]) - int(prev_fp_[i * 4 + 1]);
+            int db = int(px[i * 4 + 2]) - int(prev_fp_[i * 4 + 2]);
+            int psad = std::abs(dr) + std::abs(dg) + std::abs(db);
+            if (psad > 12) // dither is ~3-6; real edges move by tens
+                changed++;
+        }
+        // Biased toward sensitivity: a moving mouth may light only a few
+        // fingerprint pixels, and a false "unique" merely wastes compute while
+        // a false "duplicate" freezes the output.
+        unique = changed >= 2;
+    }
+    prev_fp_.assign(px, px + N_BYTES);
+    have_prev_fp_ = true;
+    return unique;
 }
 
 bool Capture::submitAndWait(VkCommandBuffer cmd) {
@@ -665,48 +722,47 @@ bool Capture::ensureVkResources() {
     if (vkCreateFence(ctx_->device, &fci, nullptr, &fence_) != VK_SUCCESS)
         return false;
 
-    // probe image + readback buffer
+    // fingerprint image + readback buffer
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ici.extent = {PROBE_SIZE, PROBE_SIZE, 1};
+    ici.extent = {FP_W, FP_H, 1};
     ici.mipLevels = 1;
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(ctx_->device, &ici, nullptr, &probe_image_) != VK_SUCCESS)
+    if (vkCreateImage(ctx_->device, &ici, nullptr, &fp_image_) != VK_SUCCESS)
         return false;
     VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx_->device, probe_image_, &req);
+    vkGetImageMemoryRequirements(ctx_->device, fp_image_, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
     mai.memoryTypeIndex =
         ctx_->findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(ctx_->device, &mai, nullptr, &probe_image_mem_) !=
+    if (vkAllocateMemory(ctx_->device, &mai, nullptr, &fp_image_mem_) !=
             VK_SUCCESS ||
-        vkBindImageMemory(ctx_->device, probe_image_, probe_image_mem_, 0) !=
+        vkBindImageMemory(ctx_->device, fp_image_, fp_image_mem_, 0) !=
             VK_SUCCESS)
         return false;
 
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = PROBE_SIZE * PROBE_SIZE * 4;
+    bci.size = FP_W * FP_H * 4;
     bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    if (vkCreateBuffer(ctx_->device, &bci, nullptr, &probe_buf_) != VK_SUCCESS)
+    if (vkCreateBuffer(ctx_->device, &bci, nullptr, &fp_buf_) != VK_SUCCESS)
         return false;
-    vkGetBufferMemoryRequirements(ctx_->device, probe_buf_, &req);
+    vkGetBufferMemoryRequirements(ctx_->device, fp_buf_, &req);
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = ctx_->findMemoryType(
         req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (vkAllocateMemory(ctx_->device, &mai, nullptr, &probe_buf_mem_) !=
+    if (vkAllocateMemory(ctx_->device, &mai, nullptr, &fp_buf_mem_) !=
             VK_SUCCESS ||
-        vkBindBufferMemory(ctx_->device, probe_buf_, probe_buf_mem_, 0) !=
-            VK_SUCCESS)
+        vkBindBufferMemory(ctx_->device, fp_buf_, fp_buf_mem_, 0) != VK_SUCCESS)
         return false;
-    if (vkMapMemory(ctx_->device, probe_buf_mem_, 0, VK_WHOLE_SIZE, 0,
-                    &probe_map_) != VK_SUCCESS)
+    if (vkMapMemory(ctx_->device, fp_buf_mem_, 0, VK_WHOLE_SIZE, 0, &fp_map_) !=
+        VK_SUCCESS)
         return false;
     return true;
 }
@@ -753,24 +809,24 @@ void Capture::destroyVkResources() {
         vkDestroyBuffer(ctx_->device, staging_, nullptr);
     if (staging_mem_)
         vkFreeMemory(ctx_->device, staging_mem_, nullptr);
-    if (probe_buf_)
-        vkDestroyBuffer(ctx_->device, probe_buf_, nullptr);
-    if (probe_buf_mem_)
-        vkFreeMemory(ctx_->device, probe_buf_mem_, nullptr);
-    if (probe_image_)
-        vkDestroyImage(ctx_->device, probe_image_, nullptr);
-    if (probe_image_mem_)
-        vkFreeMemory(ctx_->device, probe_image_mem_, nullptr);
+    if (fp_buf_)
+        vkDestroyBuffer(ctx_->device, fp_buf_, nullptr);
+    if (fp_buf_mem_)
+        vkFreeMemory(ctx_->device, fp_buf_mem_, nullptr);
+    if (fp_image_)
+        vkDestroyImage(ctx_->device, fp_image_, nullptr);
+    if (fp_image_mem_)
+        vkFreeMemory(ctx_->device, fp_image_mem_, nullptr);
     if (fence_)
         vkDestroyFence(ctx_->device, fence_, nullptr);
     if (cmd_pool_)
         vkDestroyCommandPool(ctx_->device, cmd_pool_, nullptr);
     staging_ = VK_NULL_HANDLE;
     staging_mem_ = VK_NULL_HANDLE;
-    probe_buf_ = VK_NULL_HANDLE;
-    probe_buf_mem_ = VK_NULL_HANDLE;
-    probe_image_ = VK_NULL_HANDLE;
-    probe_image_mem_ = VK_NULL_HANDLE;
+    fp_buf_ = VK_NULL_HANDLE;
+    fp_buf_mem_ = VK_NULL_HANDLE;
+    fp_image_ = VK_NULL_HANDLE;
+    fp_image_mem_ = VK_NULL_HANDLE;
     fence_ = VK_NULL_HANDLE;
     cmd_pool_ = VK_NULL_HANDLE;
 }

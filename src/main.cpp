@@ -34,6 +34,7 @@ static void printUsage() {
         "      --drm-test           run the black-frame test and exit with a verdict\n"
         "      --drm-test-seconds S sampling duration for --drm-test (default 12)\n"
         "      --no-dmabuf          force the SHM (CPU copy) capture path\n"
+        "      --no-dedup           present every frame (skip duplicate detection)\n"
         "      --no-restore         always show the window picker\n"
         "      --validate           enable Vulkan validation layers\n"
         "  -v, --verbose            debug logging\n"
@@ -78,6 +79,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"no-dmabuf", no_argument, nullptr, 1003},
         {"no-restore", no_argument, nullptr, 1004},
         {"validate", no_argument, nullptr, 1005},
+        {"no-dedup", no_argument, nullptr, 1006},
         {"verbose", no_argument, nullptr, 'v'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
@@ -94,6 +96,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1003: opts.no_dmabuf = true; break;
         case 1004: opts.no_restore = true; break;
         case 1005: opts.validate = true; break;
+        case 1006: opts.no_dedup = true; break;
         case 'h': printUsage(); return false;
         default: printUsage(); return false;
         }
@@ -160,8 +163,9 @@ static int run(const Options& opts) {
     saveRestoreToken(portal.restoreToken());
 
     Capture capture;
-    if (opts.drm_test)
-        capture.setProbeEveryFrame(true);
+    // In DRM-test mode present every delivered frame so luminance is sampled
+    // as widely as possible; dedup would drop identical repaints unread.
+    capture.setDedup(!opts.no_dedup && !opts.drm_test);
     if (!capture.start(ctx, pool, portal.stream().pipewire_fd,
                        portal.stream().node_id, !opts.no_dmabuf))
         return 1;
@@ -176,7 +180,7 @@ static int run(const Options& opts) {
 
     double t_start = nowSeconds();
     double t_last_stats = t_start;
-    uint64_t last_cap_frames = 0, last_presented = 0;
+    uint64_t last_cap_frames = 0, last_unique = 0, last_presented = 0;
     bool verdict_logged = false;
 
     while (!g_quit.load()) {
@@ -199,15 +203,25 @@ static int run(const Options& opts) {
         if (now - t_last_stats >= 1.0) {
             double dt = now - t_last_stats;
             uint64_t cf = capture.frameCount();
+            uint64_t uf = capture.uniqueCount();
             uint64_t pf = renderer.presentedFrames();
+            auto cad = capture.cadence();
+            char src[64];
+            if (cad.valid)
+                std::snprintf(src, sizeof(src), "source %5.2f fps [%s]",
+                              cad.source_fps, cad.pattern.c_str());
+            else
+                std::snprintf(src, sizeof(src), "source     - [measuring]");
             logInfo(TAG,
-                    "capture %5.1f fps (%s) | present %5.1f fps | "
-                    "video delay %5.1f ms | luma last/max %.1f/%.1f",
+                    "capture %5.1f fps (%s) | unique %5.1f fps | %s | "
+                    "present %5.1f fps | delay %5.1f ms | luma %.0f/%.0f",
                     double(cf - last_cap_frames) / dt,
                     capture.usingDmaBuf() ? "dmabuf" : "shm",
+                    double(uf - last_unique) / dt, src,
                     double(pf - last_presented) / dt, renderer.latencyMs(),
                     capture.lastLuma(), capture.maxLuma());
             last_cap_frames = cf;
+            last_unique = uf;
             last_presented = pf;
             t_last_stats = now;
         }

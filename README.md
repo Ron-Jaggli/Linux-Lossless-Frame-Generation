@@ -19,9 +19,9 @@ PipeWire screencast (xdg-desktop-portal, DMA-BUF zero-copy w/ SHM fallback)
 
 | Milestone | State |
 |---|---|
-| 0 — DRM black-frame test (`--drm-test`) | implemented, needs a run against Crunchyroll |
-| 1 — capture → display passthrough | implemented |
-| 2 — duplicate detection + source cadence recovery | not started |
+| 0 — DRM black-frame test (`--drm-test`) | done — verified NOT black on Crunchyroll/Firefox (max luma ~179) |
+| 1 — capture → display passthrough | done — DMA-BUF, ~20 ms end-to-end delay |
+| 2 — duplicate detection + source cadence recovery | done — fingerprint + damage dedup, pulldown detection |
 | 3 — LSFG shader integration, 2x interpolation | not started |
 | 4 — 3x/4x, cadence-locked interpolation, polish | not started |
 
@@ -107,10 +107,13 @@ building on it.
 
 ## Roadmap details
 
-- **Milestone 2:** damage/new-buffer signaling where available, GPU hash
-  compare otherwise; measure repaint pattern (e.g. 3:2 pulldown of 23.976 fps
-  in a 60 Hz browser) and feed only unique frames onward, with a one-frame
-  buffer so interpolation timing is exact.
+- **Milestone 2 (done):** every frame is downscaled to a 48×27 GPU
+  fingerprint and byte-compared against the previous one; compositor
+  `SPA_META_VideoDamage` short-circuits duplicates before any GPU work (only
+  trusted after the first real frame). Only unique frames reach the pool. The
+  duplicate/unique stream feeds a cadence tracker that recovers the true
+  source fps and names the repaint pattern (e.g. `3:2 pulldown`) in the
+  per-second stats line. `--no-dedup` presents every frame for comparison.
 - **Milestone 3:** LSFG shader chain lifted per lsfg-vk's approach, reading
   `Lossless.dll` from your Steam library (path autodetected from lsfg-vk's
   config when present).
