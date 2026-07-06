@@ -16,6 +16,11 @@ struct Options {
     bool validate = false;       // enable Vulkan validation layers
     bool verbose = false;
     bool no_restore = false;     // ignore saved portal restore token
+
+    // frame generation (milestone 3)
+    std::string dll_path;        // Lossless.dll; empty = autodetect from lsfg-vk
+    bool allow_fp16 = false;     // load low-precision shader variants if supported
+    bool fg_probe = false;       // load the LSFG backend, report, and exit
 };
 
 } // namespace lsfg

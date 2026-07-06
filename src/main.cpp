@@ -1,4 +1,5 @@
 #include "capture.hpp"
+#include "fg/frame_gen.hpp"
 #include "log.hpp"
 #include "options.hpp"
 #include "portal.hpp"
@@ -35,6 +36,9 @@ static void printUsage() {
         "      --drm-test-seconds S sampling duration for --drm-test (default 12)\n"
         "      --no-dmabuf          force the SHM (CPU copy) capture path\n"
         "      --no-dedup           present every frame (skip duplicate detection)\n"
+        "      --dll PATH           Lossless.dll for frame gen (else autodetect)\n"
+        "      --fp16               load low-precision LSFG shaders if supported\n"
+        "      --fg-probe           load the LSFG backend, report, and exit\n"
         "      --no-restore         always show the window picker\n"
         "      --validate           enable Vulkan validation layers\n"
         "  -v, --verbose            debug logging\n"
@@ -80,6 +84,9 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"no-restore", no_argument, nullptr, 1004},
         {"validate", no_argument, nullptr, 1005},
         {"no-dedup", no_argument, nullptr, 1006},
+        {"dll", required_argument, nullptr, 1007},
+        {"fp16", no_argument, nullptr, 1008},
+        {"fg-probe", no_argument, nullptr, 1009},
         {"verbose", no_argument, nullptr, 'v'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
@@ -97,6 +104,9 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1004: opts.no_restore = true; break;
         case 1005: opts.validate = true; break;
         case 1006: opts.no_dedup = true; break;
+        case 1007: opts.dll_path = optarg; break;
+        case 1008: opts.allow_fp16 = true; break;
+        case 1009: opts.fg_probe = true; break;
         case 'h': printUsage(); return false;
         default: printUsage(); return false;
         }
@@ -108,6 +118,17 @@ static int run(const Options& opts) {
     vk::Context ctx;
     if (!ctx.init(opts))
         return 1;
+
+    // Milestone 3 stage 1: verify the LSFG backend loads and extracts shaders
+    // from the user's Lossless.dll, then exit. No capture/portal needed.
+    if (opts.fg_probe) {
+        FrameGen fg;
+        bool ok = fg.load(ctx, opts);
+        logInfo(TAG, "fg-probe: %s", ok ? "OK - backend ready for interpolation"
+                                         : "FAILED");
+        ctx.shutdown();
+        return ok ? 0 : 1;
+    }
 
     vk::FramePool pool;
     Renderer renderer;

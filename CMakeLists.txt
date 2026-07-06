@@ -31,6 +31,7 @@ add_executable(lsfg-cap
     src/capture.cpp
     src/cadence.cpp
     src/renderer.cpp
+    src/fg/frame_gen.cpp
     src/vk/context.cpp
     src/vk/frame_pool.cpp
     src/vk/dmabuf_import.cpp
