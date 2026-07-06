@@ -18,7 +18,9 @@ struct Options {
     bool no_restore = false;     // ignore saved portal restore token
 
     // frame generation (milestone 3)
+    bool frame_gen = false;      // enable LSFG interpolation
     std::string dll_path;        // Lossless.dll; empty = autodetect from lsfg-vk
+    float flow_scale = 1.0f;     // LSFG motion flow scale
     bool allow_fp16 = false;     // load low-precision shader variants if supported
     bool fg_probe = false;       // load the LSFG backend, report, and exit
 };

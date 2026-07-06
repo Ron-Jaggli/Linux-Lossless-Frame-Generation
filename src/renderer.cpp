@@ -180,4 +180,124 @@ bool Renderer::drawFrame() {
     return true;
 }
 
+bool Renderer::presentImage(vk::Context& ctx, VkImage src, uint32_t w,
+                            uint32_t h, VkImageLayout src_layout) {
+    if (needs_recreate_) {
+        vkDeviceWaitIdle(ctx.device);
+        if (!ctx.createSwapchain())
+            return true;
+        needs_recreate_ = false;
+    }
+
+    uint32_t image_index = 0;
+    VkResult res = vkAcquireNextImageKHR(ctx.device, ctx.swapchain,
+                                         100000000ull, sem_acquire_,
+                                         VK_NULL_HANDLE, &image_index);
+    if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
+        needs_recreate_ = true;
+        return true;
+    }
+    if (res == VK_TIMEOUT || res == VK_NOT_READY)
+        return true;
+    if (res != VK_SUCCESS)
+        return false;
+
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd_, &bi);
+
+    // Bring the source into TRANSFER_SRC (preserving contents).
+    if (src_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        VkImageMemoryBarrier to_src{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        to_src.srcAccessMask = 0;
+        to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        to_src.oldLayout = src_layout;
+        to_src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        to_src.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_src.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_src.image = src;
+        to_src.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &to_src);
+    }
+
+    VkImage swap_img = ctx.swap_images[image_index];
+    VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    to_dst.srcAccessMask = 0;
+    to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_dst.image = swap_img;
+    to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &to_dst);
+
+    VkClearColorValue clear{{0.05f, 0.05f, 0.05f, 1.0f}};
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmd_, swap_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         &clear, 1, &range);
+
+    double sw = ctx.swap_extent.width, sh = ctx.swap_extent.height;
+    double scale = std::min(sw / w, sh / h);
+    int32_t dw = int32_t(w * scale), dh = int32_t(h * scale);
+    int32_t dx = (int32_t(sw) - dw) / 2, dy = (int32_t(sh) - dh) / 2;
+    VkImageBlit blit{};
+    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[1] = {int32_t(w), int32_t(h), 1};
+    blit.dstSubresource = blit.srcSubresource;
+    blit.dstOffsets[0] = {dx, dy, 0};
+    blit.dstOffsets[1] = {dx + dw, dy + dh, 1};
+    vkCmdBlitImage(cmd_, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swap_img,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   VK_FILTER_LINEAR);
+
+    VkImageMemoryBarrier to_present = to_dst;
+    to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    to_present.dstAccessMask = 0;
+    to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &to_present);
+    vkEndCommandBuffer(cmd_);
+
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &sem_acquire_;
+    si.pWaitDstStageMask = &wait_stage;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd_;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &sem_render_;
+    {
+        std::lock_guard lock(ctx.queue_mutex);
+        if (vkQueueSubmit(ctx.queue, 1, &si, fence_) != VK_SUCCESS)
+            return false;
+    }
+    vkWaitForFences(ctx.device, 1, &fence_, VK_TRUE, UINT64_MAX);
+    vkResetFences(ctx.device, 1, &fence_);
+
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &sem_render_;
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &ctx.swapchain;
+    pi.pImageIndices = &image_index;
+    {
+        std::lock_guard lock(ctx.queue_mutex);
+        res = vkQueuePresentKHR(ctx.queue, &pi);
+    }
+    if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
+        needs_recreate_ = true;
+    else if (res != VK_SUCCESS)
+        return false;
+    presented_++;
+    return true;
+}
+
 } // namespace lsfg

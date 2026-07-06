@@ -36,7 +36,9 @@ static void printUsage() {
         "      --drm-test-seconds S sampling duration for --drm-test (default 12)\n"
         "      --no-dmabuf          force the SHM (CPU copy) capture path\n"
         "      --no-dedup           present every frame (skip duplicate detection)\n"
+        "      --fg                 enable LSFG frame generation (interpolation)\n"
         "      --dll PATH           Lossless.dll for frame gen (else autodetect)\n"
+        "      --flow-scale F       LSFG motion flow scale (default 1.0)\n"
         "      --fp16               load low-precision LSFG shaders if supported\n"
         "      --fg-probe           load the LSFG backend, report, and exit\n"
         "      --no-restore         always show the window picker\n"
@@ -87,6 +89,8 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"dll", required_argument, nullptr, 1007},
         {"fp16", no_argument, nullptr, 1008},
         {"fg-probe", no_argument, nullptr, 1009},
+        {"fg", no_argument, nullptr, 1010},
+        {"flow-scale", required_argument, nullptr, 1011},
         {"verbose", no_argument, nullptr, 'v'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
@@ -107,6 +111,8 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1007: opts.dll_path = optarg; break;
         case 1008: opts.allow_fp16 = true; break;
         case 1009: opts.fg_probe = true; break;
+        case 1010: opts.frame_gen = true; break;
+        case 1011: opts.flow_scale = std::atof(optarg); break;
         case 'h': printUsage(); return false;
         default: printUsage(); return false;
         }
@@ -191,9 +197,23 @@ static int run(const Options& opts) {
                        portal.stream().node_id, !opts.no_dmabuf))
         return 1;
 
-    logInfo(TAG, "passthrough running (multiplier %d requested; frame "
-                 "generation lands in milestone 3)",
-            opts.multiplier);
+    FrameGen fg;
+    bool fg_active = false;
+    if (opts.frame_gen) {
+        if (fg.load(ctx, opts)) {
+            fg_active = true;
+            logInfo(TAG, "frame generation enabled (%dx); interpolation opens "
+                         "on the first captured frame",
+                    opts.multiplier);
+        } else {
+            logWarn(TAG, "frame generation unavailable; falling back to "
+                         "passthrough");
+        }
+    }
+    if (!fg_active)
+        logInfo(TAG, "passthrough running (multiplier %d requested; pass --fg "
+                     "for interpolation)",
+                opts.multiplier);
     if (opts.drm_test)
         logInfo(TAG, "DRM black-frame test: sampling for %.0f seconds - play "
                      "your protected video now",
@@ -202,13 +222,56 @@ static int run(const Options& opts) {
     double t_start = nowSeconds();
     double t_last_stats = t_start;
     uint64_t last_cap_frames = 0, last_unique = 0, last_presented = 0;
+    uint64_t last_fg_seq = 0;
     bool verdict_logged = false;
+    std::vector<VkImage> fg_frames;
 
     while (!g_quit.load()) {
         pumpEvents(renderer);
         portal.pump();
-        if (!renderer.drawFrame())
+
+        if (fg_active) {
+            // Interpolation path: drive the LSFG backend from unique frames
+            // and present real + interpolated frames in order.
+            auto lease = pool.acquireRead();
+            if (lease.index >= 0) {
+                // Open the backend context once the source size is known.
+                // (Window-resize reopen is milestone-4 polish.)
+                if (!fg.interpolating())
+                    fg.openInterpolation(ctx, lease.width, lease.height,
+                                         opts.multiplier, opts.flow_scale,
+                                         /*hdr=*/false);
+                bool ok = true;
+                if (fg.interpolating() && lease.seq != last_fg_seq) {
+                    last_fg_seq = lease.seq;
+                    if (fg.generate(ctx, lease.image, fg_frames)) {
+                        for (VkImage img : fg_frames) {
+                            VkImageLayout lay =
+                                img == lease.image
+                                    ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                    : VK_IMAGE_LAYOUT_GENERAL;
+                            ok = renderer.presentImage(ctx, img, lease.width,
+                                                       lease.height, lay);
+                            if (!ok)
+                                break;
+                        }
+                    }
+                } else if (fg.interpolating()) {
+                    ok = renderer.presentImage(
+                        ctx, lease.image, lease.width, lease.height,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                }
+                pool.releaseRead(lease);
+                if (!ok)
+                    break;
+            } else {
+                pool.releaseRead(lease);
+                if (!renderer.drawFrame()) // nothing captured yet
+                    break;
+            }
+        } else if (!renderer.drawFrame()) {
             break;
+        }
 
         if (session_closed.load()) {
             logWarn(TAG, "capture session ended (source closed or sharing "
@@ -280,6 +343,8 @@ static int run(const Options& opts) {
     }
 
     capture.stop();
+    if (fg_active)
+        fg.close(ctx);
     renderer.destroy();
     pool.destroy();
     ctx.shutdown();

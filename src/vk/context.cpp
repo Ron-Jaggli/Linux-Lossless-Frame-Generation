@@ -77,8 +77,12 @@ bool Context::init(const Options& opts) {
     dmabuf_supported = has(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                        has(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) &&
                        has(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
-    if (dmabuf_supported) {
+    // External memory FD underpins both the DMA-BUF capture import and the
+    // OPAQUE_FD frame-gen sharing, so pull it in if present regardless.
+    bool has_mem_fd = has(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    if (has_mem_fd)
         dev_ext.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    if (dmabuf_supported) {
         dev_ext.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
         dev_ext.push_back(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
         if (has(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) {
@@ -91,13 +95,23 @@ bool Context::init(const Options& opts) {
     if (opts.no_dmabuf)
         dmabuf_supported = false;
 
+    // Frame generation shares images/semaphore with the LSFG backend via
+    // OPAQUE_FD and drives it with a timeline semaphore.
+    fg_supported = has_mem_fd && has(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+    if (fg_supported)
+        dev_ext.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = queue_family;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
 
-    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    VkPhysicalDeviceVulkan12Features feat12{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    feat12.timelineSemaphore = VK_TRUE; // backend sync
+
+    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &feat12};
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = uint32_t(dev_ext.size());
@@ -113,6 +127,14 @@ bool Context::init(const Options& opts) {
             vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
         if (!pfn_get_memory_fd_props)
             dmabuf_supported = false;
+    }
+    if (fg_supported) {
+        pfn_get_memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
+            vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
+        pfn_get_semaphore_fd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
+            vkGetDeviceProcAddr(device, "vkGetSemaphoreFdKHR"));
+        if (!pfn_get_memory_fd || !pfn_get_semaphore_fd)
+            fg_supported = false;
     }
 
     if (opts.present_mode == "mailbox")

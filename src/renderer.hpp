@@ -20,6 +20,13 @@ public:
 
     // Returns false on unrecoverable error.
     bool drawFrame();
+
+    // Present a single arbitrary image, letterboxed (used by frame generation
+    // to present real + interpolated frames). src_layout is the image's
+    // current layout; it is transitioned to TRANSFER_SRC for the blit.
+    bool presentImage(vk::Context& ctx, VkImage src, uint32_t w, uint32_t h,
+                      VkImageLayout src_layout);
+
     void notifyResize() { needs_recreate_ = true; }
 
     uint64_t presentedFrames() const { return presented_; }

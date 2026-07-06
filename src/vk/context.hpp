@@ -50,6 +50,11 @@ public:
     bool has_foreign_queue = false;  // VK_EXT_queue_family_foreign
     PFN_vkGetMemoryFdPropertiesKHR pfn_get_memory_fd_props = nullptr;
 
+    // frame-gen resource sharing (OPAQUE_FD images + timeline semaphore)
+    bool fg_supported = false;
+    PFN_vkGetMemoryFdKHR pfn_get_memory_fd = nullptr;
+    PFN_vkGetSemaphoreFdKHR pfn_get_semaphore_fd = nullptr;
+
     std::string device_name;
 
 private:
