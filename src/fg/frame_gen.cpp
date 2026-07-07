@@ -334,16 +334,17 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame, bool scene_cut) {
     slot_start_ = now;
 
     display_slots_.clear();
-    if (fidx_ == 0) {
-        display_slots_.push_back(holds_[next_hold].image); // first frame: real
+    if (fidx_ == 0 || scene_cut) {
+        // First frame, or a scene cut: show the NEW real frame immediately (a
+        // clean hard cut). Interpolating across a cut melts one shot into the
+        // next, and showing the *previous* real here would withhold the new
+        // shot for a whole interval. We still ran the backend above to keep
+        // the timeline in lockstep.
+        display_slots_.push_back(holds_[next_hold].image);
     } else {
         display_slots_.push_back(holds_[cur_hold_].image); // previous real
-        // Across a scene cut the interpolated frames are melted garbage — drop
-        // them and show the reals, so the cut is a clean hard switch. We still
-        // ran the backend above to keep the timeline in lockstep.
-        if (!scene_cut)
-            for (auto& d : dest_)
-                display_slots_.push_back(d.image);         // interpolated
+        for (auto& d : dest_)
+            display_slots_.push_back(d.image);             // interpolated
     }
     have_pair_ = true;
     cur_hold_ = next_hold;
