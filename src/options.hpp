@@ -24,6 +24,7 @@ struct Options {
     float flow_scale = 1.0f;     // LSFG motion flow scale
     bool allow_fp16 = false;     // load low-precision shader variants if supported
     bool fg_probe = false;       // load the LSFG backend, report, and exit
+    std::string control_socket;  // Unix socket for the GUI/runtime control
 };
 
 } // namespace lsfg

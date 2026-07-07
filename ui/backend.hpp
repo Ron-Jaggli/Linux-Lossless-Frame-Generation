@@ -1,0 +1,62 @@
+#pragma once
+
+#include <QLocalSocket>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+
+// Bridges the QML control panel to the lsfg-cap engine over its Unix control
+// socket. Sends `set ...` commands when the user changes a control and parses
+// the engine's periodic `stats {json}` lines into bindable properties.
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
+    Q_PROPERTY(double captureFps MEMBER m_captureFps NOTIFY statsChanged)
+    Q_PROPERTY(double uniqueFps MEMBER m_uniqueFps NOTIFY statsChanged)
+    Q_PROPERTY(double presentFps MEMBER m_presentFps NOTIFY statsChanged)
+    Q_PROPERTY(double sourceFps MEMBER m_sourceFps NOTIFY statsChanged)
+    Q_PROPERTY(double latencyMs MEMBER m_latencyMs NOTIFY statsChanged)
+    Q_PROPERTY(bool dmabuf MEMBER m_dmabuf NOTIFY statsChanged)
+    Q_PROPERTY(bool interpolating MEMBER m_interpolating NOTIFY statsChanged)
+    Q_PROPERTY(QString pattern MEMBER m_pattern NOTIFY statsChanged)
+    Q_PROPERTY(QString device MEMBER m_device NOTIFY statsChanged)
+
+public:
+    explicit Backend(QString socketPath, QObject* parent = nullptr);
+
+    bool connected() const { return m_connected; }
+
+    Q_INVOKABLE void setFg(bool on) { send(QString("set fg %1").arg(on ? 1 : 0)); }
+    Q_INVOKABLE void setMultiplier(int m) { send(QString("set multiplier %1").arg(m)); }
+    Q_INVOKABLE void setFlow(double f) { send(QString("set flow %1").arg(f, 0, 'f', 2)); }
+    Q_INVOKABLE void setPresent(const QString& m) { send("set present " + m); }
+    Q_INVOKABLE void setOverlay(bool b) { send(QString("set overlay %1").arg(b ? 1 : 0)); }
+    Q_INVOKABLE void setFullscreen(bool b) { send(QString("set fullscreen %1").arg(b ? 1 : 0)); }
+    Q_INVOKABLE void setSceneCut(int pct) { send(QString("set scenecut %1").arg(pct)); }
+    Q_INVOKABLE void quitEngine() { send("quit"); }
+
+signals:
+    void connectedChanged();
+    void statsChanged();
+
+private slots:
+    void onConnected();
+    void onDisconnected();
+    void onReadyRead();
+    void tryConnect();
+
+private:
+    void send(const QString& cmd);
+    void parseStats(const QString& json);
+
+    QLocalSocket m_socket;
+    QTimer m_reconnect;
+    QString m_path;
+    QByteArray m_rx;
+    bool m_connected = false;
+
+    double m_captureFps = 0, m_uniqueFps = 0, m_presentFps = 0;
+    double m_sourceFps = 0, m_latencyMs = -1;
+    bool m_dmabuf = false, m_interpolating = false;
+    QString m_pattern = "-", m_device = "-";
+};

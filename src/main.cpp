@@ -1,4 +1,5 @@
 #include "capture.hpp"
+#include "control.hpp"
 #include "fg/frame_gen.hpp"
 #include "log.hpp"
 #include "options.hpp"
@@ -42,6 +43,7 @@ static void printUsage() {
         "      --flow-scale F       LSFG motion flow scale (default 1.0)\n"
         "      --fp16               load low-precision LSFG shaders if supported\n"
         "      --fg-probe           load the LSFG backend, report, and exit\n"
+        "      --control-socket P   Unix socket for the GUI / runtime control\n"
         "      --no-restore         always show the window picker\n"
         "      --validate           enable Vulkan validation layers\n"
         "  -v, --verbose            debug logging\n"
@@ -93,6 +95,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"fg", no_argument, nullptr, 1010},
         {"flow-scale", required_argument, nullptr, 1011},
         {"overlay", no_argument, nullptr, 1012},
+        {"control-socket", required_argument, nullptr, 1013},
         {"verbose", no_argument, nullptr, 'v'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
@@ -116,6 +119,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1010: opts.frame_gen = true; break;
         case 1011: opts.flow_scale = std::atof(optarg); break;
         case 1012: opts.overlay = true; break;
+        case 1013: opts.control_socket = optarg; break;
         case 'h': printUsage(); return false;
         default: printUsage(); return false;
         }
@@ -222,6 +226,40 @@ static int run(const Options& opts) {
                      "your protected video now",
                 opts.drm_test_seconds);
 
+    // Runtime control (GUI / socket). Settings are seeded from the CLI opts;
+    // the render loop applies whatever changed each iteration.
+    auto presentToInt = [](const std::string& m) {
+        if (m == "mailbox") return int(PresentMode::Mailbox);
+        if (m == "immediate") return int(PresentMode::Immediate);
+        return int(PresentMode::Fifo);
+    };
+    auto presentToVk = [](int m) {
+        switch (PresentMode(m)) {
+        case PresentMode::Mailbox: return VK_PRESENT_MODE_MAILBOX_KHR;
+        case PresentMode::Immediate: return VK_PRESENT_MODE_IMMEDIATE_KHR;
+        default: return VK_PRESENT_MODE_FIFO_KHR;
+        }
+    };
+    LiveSettings live;
+    LiveStats lstats;
+    live.multiplier.store(opts.multiplier);
+    live.flow_scale.store(opts.flow_scale);
+    live.present_mode.store(presentToInt(opts.present_mode));
+    live.overlay.store(opts.overlay);
+    live.fullscreen.store(opts.fullscreen);
+    live.frame_gen.store(fg_active);
+    std::snprintf(lstats.device, sizeof(lstats.device), "%s",
+                  ctx.device_name.c_str());
+    ControlServer control;
+    if (!opts.control_socket.empty())
+        control.start(opts.control_socket, live, lstats);
+
+    int applied_mult = opts.multiplier, applied_present = live.present_mode.load();
+    float applied_flow = opts.flow_scale;
+    bool applied_overlay = opts.overlay, applied_fs = opts.fullscreen;
+    int applied_scenecut = 45;
+    uint32_t cur_w = 0, cur_h = 0;
+
     double t_start = nowSeconds();
     double t_last_stats = t_start;
     uint64_t last_cap_frames = 0, last_unique = 0, last_presented = 0;
@@ -232,17 +270,62 @@ static int run(const Options& opts) {
         pumpEvents(renderer);
         portal.pump();
 
+        // --- apply live settings ---
+        if (live.quit.load())
+            break;
+        {
+            bool want_fg = live.frame_gen.load();
+            if (want_fg && !fg_active) {
+                if (fg.loaded() || fg.load(ctx, opts))
+                    fg_active = true;
+            } else if (!want_fg && fg_active) {
+                fg.close(ctx);
+                fg_active = false;
+            }
+            int m = live.multiplier.load();
+            float fl = live.flow_scale.load();
+            if (fg_active && fg.interpolating() &&
+                (m != applied_mult || fl != applied_flow) && cur_w) {
+                fg.close(ctx);
+                fg.openInterpolation(ctx, cur_w, cur_h, m, fl, false);
+            }
+            applied_mult = m;
+            applied_flow = fl;
+            int pm = live.present_mode.load();
+            if (pm != applied_present) {
+                ctx.setWantedPresentMode(presentToVk(pm));
+                renderer.notifyResize();
+                applied_present = pm;
+            }
+            bool ov = live.overlay.load();
+            bool fsv = live.fullscreen.load();
+            if (ov != applied_overlay || fsv != applied_fs) {
+                SDL_SetWindowBordered(ctx.window, ov ? false : true);
+                SDL_SetWindowAlwaysOnTop(ctx.window, ov);
+                SDL_SetWindowFullscreen(ctx.window, ov || fsv);
+                applied_overlay = ov;
+                applied_fs = fsv;
+            }
+            int sc = live.scenecut_pct.load();
+            if (sc != applied_scenecut) {
+                capture.setSceneCutPct(sc);
+                applied_scenecut = sc;
+            }
+        }
+
         if (fg_active) {
             // Interpolation path: on each new unique frame, drive the LSFG
             // backend to build the paced display sequence; every iteration
             // presents the temporally-correct frame from that sequence.
             auto lease = pool.acquireRead();
             if (lease.index >= 0) {
+                cur_w = lease.width;
+                cur_h = lease.height;
                 // Open the backend context once the source size is known.
                 // (Window-resize reopen is milestone-4 polish.)
                 if (!fg.interpolating())
                     fg.openInterpolation(ctx, lease.width, lease.height,
-                                         opts.multiplier, opts.flow_scale,
+                                         applied_mult, applied_flow,
                                          /*hdr=*/false);
                 if (fg.interpolating() && lease.seq != last_fg_seq) {
                     last_fg_seq = lease.seq;
@@ -291,6 +374,15 @@ static int run(const Options& opts) {
                     double(uf - last_unique) / dt, src,
                     double(pf - last_presented) / dt, renderer.latencyMs(),
                     capture.lastLuma(), capture.maxLuma());
+            lstats.capture_fps.store(double(cf - last_cap_frames) / dt);
+            lstats.unique_fps.store(double(uf - last_unique) / dt);
+            lstats.present_fps.store(double(pf - last_presented) / dt);
+            lstats.source_fps.store(cad.valid ? cad.source_fps : 0.0);
+            lstats.latency_ms.store(renderer.latencyMs());
+            lstats.using_dmabuf.store(capture.usingDmaBuf());
+            lstats.interpolating.store(fg_active && fg.interpolating());
+            std::snprintf(lstats.pattern, sizeof(lstats.pattern), "%s",
+                          cad.valid ? cad.pattern.c_str() : "measuring");
             last_cap_frames = cf;
             last_unique = uf;
             last_presented = pf;

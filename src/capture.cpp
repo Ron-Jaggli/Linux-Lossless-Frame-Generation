@@ -682,8 +682,8 @@ bool Capture::readFingerprint() {
         // Scene cut / huge jump: when most of the frame changes at once, the
         // two frames are not motion-adjacent and interpolating between them
         // produces melting/ghosting artifacts. Flag it so frame generation can
-        // skip interpolation across the cut. (Tunable; ~45% of the thumbnail.)
-        scene_cut_ = changed > int(N_PX * 45 / 100);
+        // skip interpolation across the cut. Threshold is runtime-tunable.
+        scene_cut_ = changed > int(N_PX * size_t(scenecut_pct_.load()) / 100);
     } else {
         scene_cut_ = false;
     }

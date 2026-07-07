@@ -30,6 +30,7 @@ add_executable(lsfg-cap
     src/portal.cpp
     src/capture.cpp
     src/cadence.cpp
+    src/control.cpp
     src/renderer.cpp
     src/fg/frame_gen.cpp
     src/fg/exchange.cpp
@@ -49,3 +50,6 @@ target_link_libraries(lsfg-cap PRIVATE
 )
 
 install(TARGETS lsfg-cap RUNTIME DESTINATION bin)
+
+# Optional Qt/QML control panel (separate lsfg-cap-ui binary).
+add_subdirectory(ui)

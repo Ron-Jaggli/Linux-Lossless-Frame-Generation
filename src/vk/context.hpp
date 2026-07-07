@@ -25,6 +25,10 @@ public:
 
     bool createSwapchain(); // (re)creates from current window pixel size
 
+    // Request a present mode at runtime; takes effect on the next swapchain
+    // (re)creation. Falls back to FIFO if the mode is unsupported.
+    void setWantedPresentMode(VkPresentModeKHR mode) { wanted_present_mode_ = mode; }
+
     // DRM format modifiers usable as a blit/sample source when imported as a
     // DMA-BUF, for advertising to PipeWire. Empty if unsupported.
     std::vector<uint64_t> drmModifiersFor(VkFormat format) const;

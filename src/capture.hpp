@@ -51,6 +51,8 @@ public:
     CadenceTracker::Snapshot cadence() { return cadence_.snapshot(); }
     // when disabled, duplicates are published too (cadence still measured)
     void setDedup(bool v) { dedup_.store(v); }
+    // percent of the fingerprint that must change to flag a scene cut
+    void setSceneCutPct(int p) { scenecut_pct_.store(p); }
 
 private:
     // PipeWire callbacks (run on the PipeWire loop thread)
@@ -110,6 +112,7 @@ private:
     std::vector<uint8_t> prev_fp_;
     bool have_prev_fp_ = false;
     bool scene_cut_ = false; // last unique frame was a scene cut / huge jump
+    std::atomic<int> scenecut_pct_{45};
 
     std::unordered_map<pw_buffer*, vk::ImportedImage> imports_;
 
