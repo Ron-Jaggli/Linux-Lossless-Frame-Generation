@@ -46,6 +46,9 @@ static void printUsage() {
         "      --fg-probe           load the LSFG backend, report, and exit\n"
         "      --control-socket P   Unix socket for the GUI / runtime control\n"
         "      --upscale            Anime4K-style upscale/enhance pass\n"
+        "      --preset NAME        upscale preset; implies --upscale. One of:\n"
+        "                             720p-1440p, 1080p-4k, 1080p-1440p,\n"
+        "                             1440p-4k, sharpen\n"
         "      --a4k-strength F     line thinning strength 0..1 (default 0.40)\n"
         "      --a4k-sharpness F    detail restoration 0..1 (default 0.35)\n"
         "      --no-restore         always show the window picker\n"
@@ -101,6 +104,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"overlay", no_argument, nullptr, 1012},
         {"control-socket", required_argument, nullptr, 1013},
         {"upscale", no_argument, nullptr, 1014},
+        {"preset", required_argument, nullptr, 1017},
         {"a4k-strength", required_argument, nullptr, 1015},
         {"a4k-sharpness", required_argument, nullptr, 1016},
         {"verbose", no_argument, nullptr, 'v'},
@@ -128,6 +132,32 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1012: opts.overlay = true; break;
         case 1013: opts.control_socket = optarg; break;
         case 1014: opts.upscale = true; break;
+        case 1017: {
+            // Presets pick an output resolution plus tuning suited to the
+            // scale factor; bigger jumps want stronger line work.
+            std::string p = optarg;
+            opts.upscale = true;
+            if (p == "720p-1440p") {
+                opts.out_w = 2560; opts.out_h = 1440;
+                opts.a4k_strength = 0.55f; opts.a4k_sharpness = 0.45f;
+            } else if (p == "1080p-4k") {
+                opts.out_w = 3840; opts.out_h = 2160;
+                opts.a4k_strength = 0.55f; opts.a4k_sharpness = 0.45f;
+            } else if (p == "1080p-1440p") {
+                opts.out_w = 2560; opts.out_h = 1440;
+                opts.a4k_strength = 0.35f; opts.a4k_sharpness = 0.30f;
+            } else if (p == "1440p-4k") {
+                opts.out_w = 3840; opts.out_h = 2160;
+                opts.a4k_strength = 0.40f; opts.a4k_sharpness = 0.35f;
+            } else if (p == "sharpen") {
+                opts.a4k_strength = 0.20f; opts.a4k_sharpness = 0.50f;
+            } else {
+                std::fprintf(stderr, "unknown preset '%s'\n", p.c_str());
+                printUsage();
+                return false;
+            }
+            break;
+        }
         case 1015: opts.a4k_strength = std::atof(optarg); break;
         case 1016: opts.a4k_sharpness = std::atof(optarg); break;
         case 'h': printUsage(); return false;
@@ -263,8 +293,16 @@ static int run(const Options& opts) {
                 opts.a4k_strength, opts.a4k_sharpness);
     }
 
+    if (opts.out_w > 0 && opts.out_h > 0 && !opts.overlay && !opts.fullscreen) {
+        SDL_SetWindowSize(ctx.window, opts.out_w, opts.out_h);
+        renderer.notifyResize();
+        logInfo(TAG, "output size %dx%d (preset)", opts.out_w, opts.out_h);
+    }
+
     LiveSettings live;
     LiveStats lstats;
+    live.out_w.store(opts.out_w);
+    live.out_h.store(opts.out_h);
     live.upscale.store(upscale_on);
     live.a4k_strength.store(opts.a4k_strength);
     live.a4k_sharpness.store(opts.a4k_sharpness);
@@ -284,6 +322,7 @@ static int run(const Options& opts) {
     float applied_flow = opts.flow_scale;
     bool applied_overlay = opts.overlay, applied_fs = opts.fullscreen;
     int applied_scenecut = 45;
+    int applied_out_w = opts.out_w, applied_out_h = opts.out_h;
     uint32_t cur_w = 0, cur_h = 0;
 
     double t_start = nowSeconds();
@@ -346,6 +385,16 @@ static int run(const Options& opts) {
                 upscaler.setStrength(live.a4k_strength.load());
                 upscaler.setSharpness(live.a4k_sharpness.load());
             }
+            // Preset-requested output resolution: resize the window, which the
+            // upscaler targets (it renders at swapchain size).
+            int ow = live.out_w.load(), oh = live.out_h.load();
+            if (ow > 0 && oh > 0 && (ow != applied_out_w || oh != applied_out_h)) {
+                if (!applied_overlay && !applied_fs)
+                    SDL_SetWindowSize(ctx.window, ow, oh);
+                renderer.notifyResize();
+                applied_out_w = ow;
+                applied_out_h = oh;
+            }
         }
 
         if (fg_active) {
@@ -374,8 +423,13 @@ static int run(const Options& opts) {
             } else if (!renderer.drawFrame()) { // nothing captured yet
                 break;
             }
-        } else if (!renderer.drawFrame()) {
-            break;
+        } else {
+            if (pool.valid()) {
+                cur_w = pool.width();
+                cur_h = pool.height();
+            }
+            if (!renderer.drawFrame())
+                break;
         }
 
         if (session_closed.load()) {
@@ -416,6 +470,10 @@ static int run(const Options& opts) {
             lstats.latency_ms.store(renderer.latencyMs());
             lstats.using_dmabuf.store(capture.usingDmaBuf());
             lstats.interpolating.store(fg_active && fg.interpolating());
+            lstats.src_w.store(int(cur_w));
+            lstats.src_h.store(int(cur_h));
+            lstats.out_w.store(int(ctx.swap_extent.width));
+            lstats.out_h.store(int(ctx.swap_extent.height));
             std::snprintf(lstats.pattern, sizeof(lstats.pattern), "%s",
                           cad.valid ? cad.pattern.c_str() : "measuring");
             last_cap_frames = cf;

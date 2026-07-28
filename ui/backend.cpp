@@ -63,5 +63,9 @@ void Backend::parseStats(const QString& json) {
     m_interpolating = o.value("interpolating").toInt() != 0;
     m_pattern = o.value("pattern").toString();
     m_device = o.value("device").toString();
+    m_srcW = o.value("src_w").toInt();
+    m_srcH = o.value("src_h").toInt();
+    m_outW = o.value("out_w").toInt();
+    m_outH = o.value("out_h").toInt();
     emit statsChanged();
 }

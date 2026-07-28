@@ -24,6 +24,10 @@ struct LiveSettings {
     std::atomic<bool> upscale{false};       // Anime4K pass
     std::atomic<float> a4k_strength{0.4f};
     std::atomic<float> a4k_sharpness{0.35f};
+    // Requested output size; 0 = leave the window as-is. Presets use this to
+    // target e.g. 4K output from a 1080p source.
+    std::atomic<int> out_w{0};
+    std::atomic<int> out_h{0};
     std::atomic<bool> quit{false};
 };
 
@@ -36,6 +40,10 @@ struct LiveStats {
     std::atomic<double> latency_ms{-1.0};
     std::atomic<bool> using_dmabuf{false};
     std::atomic<bool> interpolating{false};
+    std::atomic<int> src_w{0};   // captured source resolution
+    std::atomic<int> src_h{0};
+    std::atomic<int> out_w{0};   // presented output resolution
+    std::atomic<int> out_h{0};
     char pattern[48]{"-"};      // guarded loosely; single writer, short string
     char device[64]{"-"};
 };

@@ -145,30 +145,79 @@ ApplicationWindow {
                     }
                 }
 
-                Label {
-                    text: "Line thinning: " + a4kStrength.value.toFixed(2)
-                    color: win.muted
-                    enabled: upSwitch.checked
-                }
-                Slider {
-                    id: a4kStrength
-                    Layout.fillWidth: true
-                    from: 0.0; to: 1.0; value: 0.40; stepSize: 0.05
-                    enabled: upSwitch.checked
-                    onMoved: backend.setA4kStrength(value)
+                // Presets: each sets the output resolution and tuning suited
+                // to that scale factor (bigger jumps need stronger line work).
+                QtObject {
+                    id: presets
+                    property var list: [
+                        { name: "Auto (match window)", w: 0,    h: 0,    s: 0.40, sh: 0.35 },
+                        { name: "720p → 1440p (2×)",   w: 2560, h: 1440, s: 0.55, sh: 0.45 },
+                        { name: "1080p → 4K (2×)",     w: 3840, h: 2160, s: 0.55, sh: 0.45 },
+                        { name: "1080p → 1440p (1.3×)",w: 2560, h: 1440, s: 0.35, sh: 0.30 },
+                        { name: "1440p → 4K (1.5×)",   w: 3840, h: 2160, s: 0.40, sh: 0.35 },
+                        { name: "Sharpen only (1×)",   w: 0,    h: 0,    s: 0.20, sh: 0.50 }
+                    ]
                 }
 
-                Label {
-                    text: "Detail restore: " + a4kSharp.value.toFixed(2)
-                    color: win.muted
-                    enabled: upSwitch.checked
-                }
-                Slider {
-                    id: a4kSharp
+                Label { text: "Preset"; color: win.muted; enabled: upSwitch.checked }
+                ComboBox {
+                    id: presetBox
                     Layout.fillWidth: true
-                    from: 0.0; to: 1.0; value: 0.35; stepSize: 0.05
                     enabled: upSwitch.checked
-                    onMoved: backend.setA4kSharpness(value)
+                    model: presets.list.map(function(p) { return p.name })
+                    onActivated: {
+                        var p = presets.list[currentIndex]
+                        if (p.w > 0 && p.h > 0)
+                            backend.setOutSize(p.w, p.h)
+                        backend.setA4kStrength(p.s)
+                        backend.setA4kSharpness(p.sh)
+                        a4kStrength.value = p.s
+                        a4kSharp.value = p.sh
+                    }
+                }
+
+                // Live scale readout so the preset's effect is visible.
+                Label {
+                    Layout.fillWidth: true
+                    color: win.muted
+                    font.pixelSize: 11
+                    text: backend.srcW > 0
+                          ? "source " + backend.srcW + "×" + backend.srcH +
+                            "  →  output " + backend.outW + "×" + backend.outH +
+                            "   (" + (backend.srcW > 0 ? (backend.outW / backend.srcW).toFixed(2) : "—") + "×)"
+                          : "waiting for capture…"
+                }
+
+                // Advanced: the raw knobs, collapsed by default.
+                CheckBox {
+                    id: advToggle
+                    text: "Advanced tuning"
+                    enabled: upSwitch.checked
+                    contentItem: Label {
+                        text: advToggle.text
+                        color: win.muted
+                        leftPadding: advToggle.indicator.width + 4
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: advToggle.checked && upSwitch.checked
+                    spacing: 6
+                    Label { text: "Line thinning: " + a4kStrength.value.toFixed(2); color: win.muted }
+                    Slider {
+                        id: a4kStrength
+                        Layout.fillWidth: true
+                        from: 0.0; to: 1.0; value: 0.40; stepSize: 0.05
+                        onMoved: backend.setA4kStrength(value)
+                    }
+                    Label { text: "Detail restore: " + a4kSharp.value.toFixed(2); color: win.muted }
+                    Slider {
+                        id: a4kSharp
+                        Layout.fillWidth: true
+                        from: 0.0; to: 1.0; value: 0.35; stepSize: 0.05
+                        onMoved: backend.setA4kSharpness(value)
+                    }
                 }
 
                 Rectangle {

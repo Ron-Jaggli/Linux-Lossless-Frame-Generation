@@ -30,6 +30,7 @@ struct Options {
     bool upscale = false;        // enable the Anime4K compute pass
     float a4k_strength = 0.4f;   // line push/thinning strength
     float a4k_sharpness = 0.35f; // detail restoration
+    int out_w = 0, out_h = 0;    // preset output size; 0 = use the window size
 };
 
 } // namespace lsfg

@@ -123,6 +123,13 @@ void ControlServer::handleLine(const std::string& line) {
         is >> v;
         if (v >= 0.0f && v <= 1.0f)
             settings_->a4k_sharpness.store(v);
+    } else if (key == "outsize") {
+        int w = 0, h = 0;
+        is >> w >> h;
+        if (w >= 0 && h >= 0 && w <= 16384 && h <= 16384) {
+            settings_->out_w.store(w);
+            settings_->out_h.store(h);
+        }
     }
 }
 
@@ -175,12 +182,14 @@ void ControlServer::run() {
                 "stats {\"capture_fps\":%.1f,\"unique_fps\":%.1f,"
                 "\"present_fps\":%.1f,\"source_fps\":%.2f,\"latency_ms\":%.1f,"
                 "\"dmabuf\":%d,\"interpolating\":%d,\"pattern\":\"%s\","
-                "\"device\":\"%s\"}\n",
+                "\"device\":\"%s\",\"src_w\":%d,\"src_h\":%d,"
+                "\"out_w\":%d,\"out_h\":%d}\n",
                 stats_->capture_fps.load(), stats_->unique_fps.load(),
                 stats_->present_fps.load(), stats_->source_fps.load(),
                 stats_->latency_ms.load(), stats_->using_dmabuf.load() ? 1 : 0,
                 stats_->interpolating.load() ? 1 : 0, stats_->pattern,
-                stats_->device);
+                stats_->device, stats_->src_w.load(), stats_->src_h.load(),
+                stats_->out_w.load(), stats_->out_h.load());
             if (len > 0 && write(client, buf, size_t(len)) < 0) {
                 close(client);
                 client = -1;

@@ -20,6 +20,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool interpolating MEMBER m_interpolating NOTIFY statsChanged)
     Q_PROPERTY(QString pattern MEMBER m_pattern NOTIFY statsChanged)
     Q_PROPERTY(QString device MEMBER m_device NOTIFY statsChanged)
+    Q_PROPERTY(int srcW MEMBER m_srcW NOTIFY statsChanged)
+    Q_PROPERTY(int srcH MEMBER m_srcH NOTIFY statsChanged)
+    Q_PROPERTY(int outW MEMBER m_outW NOTIFY statsChanged)
+    Q_PROPERTY(int outH MEMBER m_outH NOTIFY statsChanged)
 
 public:
     explicit Backend(QString socketPath, QObject* parent = nullptr);
@@ -36,6 +40,7 @@ public:
     Q_INVOKABLE void setUpscale(bool b) { send(QString("set upscale %1").arg(b ? 1 : 0)); }
     Q_INVOKABLE void setA4kStrength(double v) { send(QString("set a4kstrength %1").arg(v, 0, 'f', 2)); }
     Q_INVOKABLE void setA4kSharpness(double v) { send(QString("set a4ksharpness %1").arg(v, 0, 'f', 2)); }
+    Q_INVOKABLE void setOutSize(int w, int h) { send(QString("set outsize %1 %2").arg(w).arg(h)); }
     Q_INVOKABLE void quitEngine() { send("quit"); }
 
 signals:
@@ -62,4 +67,5 @@ private:
     double m_sourceFps = 0, m_latencyMs = -1;
     bool m_dmabuf = false, m_interpolating = false;
     QString m_pattern = "-", m_device = "-";
+    int m_srcW = 0, m_srcH = 0, m_outW = 0, m_outH = 0;
 };
