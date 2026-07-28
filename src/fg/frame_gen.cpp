@@ -411,9 +411,18 @@ bool FrameGen::presentPaced(vk::Context& ctx, Renderer& renderer) {
     double frac = (nowSeconds() - slot_start_) / span;
     if (frac < 0.0)
         frac = 0.0;
-    if (frac > 0.999)
-        frac = 0.999; // hold the last frame if the next real is late
+
     size_t n = display_slots_.size();
+    // Past the end of the interpolated window the source has stalled (a held
+    // cel, a pause, or dedup finding nothing new). Step to the newest *real*
+    // frame rather than freezing on a synthesized midpoint — an interpolated
+    // frame is only correct at its instant in time, so holding one indefinitely
+    // shows content that never existed.
+    if (frac >= 1.0)
+        return renderer.presentImage(ctx, holds_[cur_hold_].image, width_,
+                                     height_,
+                                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
     size_t slot = size_t(frac * double(n));
     if (slot >= n)
         slot = n - 1;
