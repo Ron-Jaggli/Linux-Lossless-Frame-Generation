@@ -10,6 +10,26 @@ ApplicationWindow {
     title: "lsfg-cap control"
     color: "#16181d"
 
+    // The engine reports its real settings on connect; adopt them so the
+    // controls reflect what's actually running (not QML widget defaults).
+    Connections {
+        target: backend
+        function onStateSync(fg, multiplier, flow, present, overlay,
+                             fullscreen, scenecut, upscale, a4kS, a4kSh) {
+            fgSwitch.checked = fg
+            multiplierGroup.value = multiplier
+            flowSlider.value = flow
+            var pi = presentBox.model.indexOf(present)
+            if (pi >= 0) presentBox.currentIndex = pi
+            overlaySwitch.checked = overlay
+            fullscreenSwitch.checked = fullscreen
+            sceneSlider.value = scenecut
+            upSwitch.checked = upscale
+            a4kStrength.value = a4kS
+            a4kSharp.value = a4kSh
+        }
+    }
+
     property color fg: "#e6e8ee"
     property color muted: "#8a90a0"
     property color accent: "#7aa2f7"
@@ -237,12 +257,12 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { text: "Overlay (takeover)"; color: win.fg; Layout.fillWidth: true }
-                    Switch { onToggled: backend.setOverlay(checked) }
+                    Switch { id: overlaySwitch; onToggled: backend.setOverlay(checked) }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Label { text: "Fullscreen"; color: win.fg; Layout.fillWidth: true }
-                    Switch { onToggled: backend.setFullscreen(checked) }
+                    Switch { id: fullscreenSwitch; onToggled: backend.setFullscreen(checked) }
                 }
             }
 

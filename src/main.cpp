@@ -188,6 +188,31 @@ static int run(const Options& opts) {
     if (!renderer.init(ctx, pool))
         return 1;
 
+    // Runtime control state. Started before the portal handshake so the GUI can
+    // connect (and show progress) while the window picker is still open.
+    LiveSettings live;
+    LiveStats lstats;
+    ControlServer control;
+    live.multiplier.store(opts.multiplier);
+    live.flow_scale.store(opts.flow_scale);
+    live.overlay.store(opts.overlay);
+    live.fullscreen.store(opts.fullscreen);
+    live.frame_gen.store(opts.frame_gen);
+    live.upscale.store(opts.upscale);
+    live.a4k_strength.store(opts.a4k_strength);
+    live.a4k_sharpness.store(opts.a4k_sharpness);
+    live.out_w.store(opts.out_w);
+    live.out_h.store(opts.out_h);
+    live.present_mode.store(opts.present_mode == "mailbox"
+                                ? int(PresentMode::Mailbox)
+                            : opts.present_mode == "immediate"
+                                ? int(PresentMode::Immediate)
+                                : int(PresentMode::Fifo));
+    std::snprintf(lstats.device, sizeof(lstats.device), "%s",
+                  ctx.device_name.c_str());
+    if (!opts.control_socket.empty())
+        control.start(opts.control_socket, live, lstats);
+
     std::atomic<bool> session_closed{false};
     PortalSession portal;
     portal.on_closed = [&] { session_closed.store(true); };
@@ -268,11 +293,6 @@ static int run(const Options& opts) {
 
     // Runtime control (GUI / socket). Settings are seeded from the CLI opts;
     // the render loop applies whatever changed each iteration.
-    auto presentToInt = [](const std::string& m) {
-        if (m == "mailbox") return int(PresentMode::Mailbox);
-        if (m == "immediate") return int(PresentMode::Immediate);
-        return int(PresentMode::Fifo);
-    };
     auto presentToVk = [](int m) {
         switch (PresentMode(m)) {
         case PresentMode::Mailbox: return VK_PRESENT_MODE_MAILBOX_KHR;
@@ -299,24 +319,9 @@ static int run(const Options& opts) {
         logInfo(TAG, "output size %dx%d (preset)", opts.out_w, opts.out_h);
     }
 
-    LiveSettings live;
-    LiveStats lstats;
-    live.out_w.store(opts.out_w);
-    live.out_h.store(opts.out_h);
+    // Reflect what actually came up (fg/upscale may have failed to load).
     live.upscale.store(upscale_on);
-    live.a4k_strength.store(opts.a4k_strength);
-    live.a4k_sharpness.store(opts.a4k_sharpness);
-    live.multiplier.store(opts.multiplier);
-    live.flow_scale.store(opts.flow_scale);
-    live.present_mode.store(presentToInt(opts.present_mode));
-    live.overlay.store(opts.overlay);
-    live.fullscreen.store(opts.fullscreen);
     live.frame_gen.store(fg_active);
-    std::snprintf(lstats.device, sizeof(lstats.device), "%s",
-                  ctx.device_name.c_str());
-    ControlServer control;
-    if (!opts.control_socket.empty())
-        control.start(opts.control_socket, live, lstats);
 
     int applied_mult = opts.multiplier, applied_present = live.present_mode.load();
     float applied_flow = opts.flow_scale;

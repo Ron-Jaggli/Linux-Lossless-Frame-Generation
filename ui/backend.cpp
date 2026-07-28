@@ -45,7 +45,25 @@ void Backend::onReadyRead() {
         m_rx.remove(0, nl + 1);
         if (line.startsWith("stats "))
             parseStats(QString::fromUtf8(line.mid(6)));
+        else if (line.startsWith("state "))
+            parseState(QString::fromUtf8(line.mid(6)));
     }
+}
+
+void Backend::parseState(const QString& json) {
+    QJsonParseError err{};
+    auto doc = QJsonDocument::fromJson(json.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return;
+    auto o = doc.object();
+    emit stateSync(o.value("fg").toInt() != 0, o.value("multiplier").toInt(2),
+                   o.value("flow").toDouble(1.0), o.value("present").toString(),
+                   o.value("overlay").toInt() != 0,
+                   o.value("fullscreen").toInt() != 0,
+                   o.value("scenecut").toInt(45),
+                   o.value("upscale").toInt() != 0,
+                   o.value("a4k_strength").toDouble(0.4),
+                   o.value("a4k_sharpness").toDouble(0.35));
 }
 
 void Backend::parseStats(const QString& json) {

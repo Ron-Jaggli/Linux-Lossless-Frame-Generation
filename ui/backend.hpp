@@ -46,6 +46,11 @@ public:
 signals:
     void connectedChanged();
     void statsChanged();
+    // Emitted once per connection with the engine's actual settings, so the
+    // UI can initialise its controls instead of showing widget defaults.
+    void stateSync(bool fg, int multiplier, double flow, QString present,
+                   bool overlay, bool fullscreen, int scenecut, bool upscale,
+                   double a4kStrength, double a4kSharpness);
 
 private slots:
     void onConnected();
@@ -56,6 +61,7 @@ private slots:
 private:
     void send(const QString& cmd);
     void parseStats(const QString& json);
+    void parseState(const QString& json);
 
     QLocalSocket m_socket;
     QTimer m_reconnect;

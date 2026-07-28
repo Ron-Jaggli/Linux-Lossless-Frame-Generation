@@ -155,6 +155,32 @@ void ControlServer::run() {
                     close(client); // one client at a time
                 client = c;
                 rxbuf.clear();
+                // Send the engine's current settings so the UI starts in sync
+                // rather than at its own widget defaults (otherwise toggling a
+                // control that is already on just turns it off).
+                char sb[512];
+                static const char* modes[] = {"fifo", "mailbox", "immediate"};
+                int pm = settings_->present_mode.load();
+                int sl = std::snprintf(
+                    sb, sizeof(sb),
+                    "state {\"fg\":%d,\"multiplier\":%d,\"flow\":%.2f,"
+                    "\"present\":\"%s\",\"overlay\":%d,\"fullscreen\":%d,"
+                    "\"scenecut\":%d,\"upscale\":%d,\"a4k_strength\":%.2f,"
+                    "\"a4k_sharpness\":%.2f}\n",
+                    settings_->frame_gen.load() ? 1 : 0,
+                    settings_->multiplier.load(),
+                    double(settings_->flow_scale.load()),
+                    modes[(pm >= 0 && pm <= 2) ? pm : 0],
+                    settings_->overlay.load() ? 1 : 0,
+                    settings_->fullscreen.load() ? 1 : 0,
+                    settings_->scenecut_pct.load(),
+                    settings_->upscale.load() ? 1 : 0,
+                    double(settings_->a4k_strength.load()),
+                    double(settings_->a4k_sharpness.load()));
+                if (sl > 0 && write(client, sb, size_t(sl)) < 0) {
+                    close(client);
+                    client = -1;
+                }
             }
         }
         if (client >= 0 && n > 1 && (fds[1].revents & (POLLIN | POLLHUP))) {
