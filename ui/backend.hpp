@@ -33,6 +33,9 @@ public:
     Q_INVOKABLE void setOverlay(bool b) { send(QString("set overlay %1").arg(b ? 1 : 0)); }
     Q_INVOKABLE void setFullscreen(bool b) { send(QString("set fullscreen %1").arg(b ? 1 : 0)); }
     Q_INVOKABLE void setSceneCut(int pct) { send(QString("set scenecut %1").arg(pct)); }
+    Q_INVOKABLE void setUpscale(bool b) { send(QString("set upscale %1").arg(b ? 1 : 0)); }
+    Q_INVOKABLE void setA4kStrength(double v) { send(QString("set a4kstrength %1").arg(v, 0, 'f', 2)); }
+    Q_INVOKABLE void setA4kSharpness(double v) { send(QString("set a4ksharpness %1").arg(v, 0, 'f', 2)); }
     Q_INVOKABLE void quitEngine() { send("quit"); }
 
 signals:

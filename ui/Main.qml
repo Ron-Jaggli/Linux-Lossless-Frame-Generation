@@ -130,6 +130,53 @@ ApplicationWindow {
                     onMoved: backend.setSceneCut(Math.round(value))
                 }
 
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: "#2a2e38"
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "Anime4K upscaling"; color: win.fg; Layout.fillWidth: true }
+                    Switch {
+                        id: upSwitch
+                        onToggled: backend.setUpscale(checked)
+                    }
+                }
+
+                Label {
+                    text: "Line thinning: " + a4kStrength.value.toFixed(2)
+                    color: win.muted
+                    enabled: upSwitch.checked
+                }
+                Slider {
+                    id: a4kStrength
+                    Layout.fillWidth: true
+                    from: 0.0; to: 1.0; value: 0.40; stepSize: 0.05
+                    enabled: upSwitch.checked
+                    onMoved: backend.setA4kStrength(value)
+                }
+
+                Label {
+                    text: "Detail restore: " + a4kSharp.value.toFixed(2)
+                    color: win.muted
+                    enabled: upSwitch.checked
+                }
+                Slider {
+                    id: a4kSharp
+                    Layout.fillWidth: true
+                    from: 0.0; to: 1.0; value: 0.35; stepSize: 0.05
+                    enabled: upSwitch.checked
+                    onMoved: backend.setA4kSharpness(value)
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: "#2a2e38"
+                }
+
                 Label { text: "Present mode"; color: win.muted }
                 ComboBox {
                     id: presentBox

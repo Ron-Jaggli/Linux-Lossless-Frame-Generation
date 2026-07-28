@@ -25,6 +25,19 @@ add_subdirectory(third_party/lsfg-vk/lsfg-vk-common EXCLUDE_FROM_ALL)
 add_subdirectory(third_party/lsfg-vk/lsfg-vk-backend EXCLUDE_FROM_ALL)
 target_link_libraries(lsfg-vk-common PUBLIC Vulkan::Vulkan)
 
+# --- shaders: GLSL -> SPIR-V -> C header (Anime4K upscaler) ---
+find_program(GLSLANG_EXE NAMES glslangValidator glslang REQUIRED)
+set(SHADER_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${SHADER_GEN_DIR}")
+add_custom_command(
+    OUTPUT "${SHADER_GEN_DIR}/anime4k_comp_spv.h"
+    COMMAND ${GLSLANG_EXE} -V --vn kAnime4kCompSpv
+            -o "${SHADER_GEN_DIR}/anime4k_comp_spv.h"
+            "${CMAKE_SOURCE_DIR}/shaders/anime4k.comp"
+    DEPENDS "${CMAKE_SOURCE_DIR}/shaders/anime4k.comp"
+    COMMENT "Compiling anime4k.comp -> SPIR-V")
+add_custom_target(lsfg-shaders DEPENDS "${SHADER_GEN_DIR}/anime4k_comp_spv.h")
+
 add_executable(lsfg-cap
     src/main.cpp
     src/portal.cpp
@@ -34,12 +47,14 @@ add_executable(lsfg-cap
     src/renderer.cpp
     src/fg/frame_gen.cpp
     src/fg/exchange.cpp
+    src/fx/upscaler.cpp
     src/vk/context.cpp
     src/vk/frame_pool.cpp
     src/vk/dmabuf_import.cpp
 )
 
-target_include_directories(lsfg-cap PRIVATE src)
+add_dependencies(lsfg-cap lsfg-shaders)
+target_include_directories(lsfg-cap PRIVATE src "${SHADER_GEN_DIR}")
 target_compile_options(lsfg-cap PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 target_link_libraries(lsfg-cap PRIVATE
     Vulkan::Vulkan

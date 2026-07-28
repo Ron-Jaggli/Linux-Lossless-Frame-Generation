@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 
+#include "fx/upscaler.hpp"
 #include "log.hpp"
 #include "vk/context.hpp"
 #include "vk/frame_pool.hpp"
@@ -54,6 +55,23 @@ void Renderer::destroy() {
 }
 
 bool Renderer::drawFrame() {
+    // With the Anime4K pass active, route through presentImage so passthrough
+    // frames get the same enhancement as the frame-generation path.
+    if (upscaler_ && upscaler_->ready() && ctx_) {
+        auto lease = pool_->acquireRead();
+        if (lease.index >= 0) {
+            bool ok = presentImage(*ctx_, lease.image, lease.width, lease.height,
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            if (ok) {
+                double lat = (nowSeconds() - lease.t_capture) * 1000.0;
+                latency_ms_ = latency_ms_ < 0 ? lat : latency_ms_ * 0.9 + lat * 0.1;
+            }
+            pool_->releaseRead(lease);
+            return ok;
+        }
+        pool_->releaseRead(lease);
+    }
+
     if (needs_recreate_) {
         vkDeviceWaitIdle(ctx_->device);
         if (!ctx_->createSwapchain())
@@ -182,6 +200,21 @@ bool Renderer::drawFrame() {
 
 bool Renderer::presentImage(vk::Context& ctx, VkImage src, uint32_t w,
                             uint32_t h, VkImageLayout src_layout) {
+    // Anime4K pass: enhance/upscale before presentation. Runs on real and
+    // interpolated frames alike. Output is already TRANSFER_SRC_OPTIMAL.
+    if (upscaler_ && upscaler_->ready() &&
+        src_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        uint32_t ow = 0, oh = 0;
+        VkImage out = VK_NULL_HANDLE;
+        if (upscaler_->resize(ctx, w, h, ctx.swap_extent.width,
+                              ctx.swap_extent.height) &&
+            upscaler_->run(ctx, src, w, h, out, ow, oh)) {
+            src = out;
+            w = ow;
+            h = oh;
+        }
+    }
+
     if (needs_recreate_) {
         vkDeviceWaitIdle(ctx.device);
         if (!ctx.createSwapchain())

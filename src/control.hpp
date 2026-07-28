@@ -21,6 +21,9 @@ struct LiveSettings {
     std::atomic<int> scenecut_pct{45}; // % of fingerprint that = a scene cut
     std::atomic<float> flow_scale{1.0f};
     std::atomic<bool> frame_gen{false};
+    std::atomic<bool> upscale{false};       // Anime4K pass
+    std::atomic<float> a4k_strength{0.4f};
+    std::atomic<float> a4k_sharpness{0.35f};
     std::atomic<bool> quit{false};
 };
 

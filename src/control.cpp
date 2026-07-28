@@ -109,6 +109,20 @@ void ControlServer::handleLine(const std::string& line) {
         int v = 0;
         is >> v;
         settings_->frame_gen.store(v != 0);
+    } else if (key == "upscale") {
+        int v = 0;
+        is >> v;
+        settings_->upscale.store(v != 0);
+    } else if (key == "a4kstrength") {
+        float v = 0.4f;
+        is >> v;
+        if (v >= 0.0f && v <= 1.0f)
+            settings_->a4k_strength.store(v);
+    } else if (key == "a4ksharpness") {
+        float v = 0.35f;
+        is >> v;
+        if (v >= 0.0f && v <= 1.0f)
+            settings_->a4k_sharpness.store(v);
     }
 }
 

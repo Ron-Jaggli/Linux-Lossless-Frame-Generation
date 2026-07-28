@@ -10,6 +10,9 @@ namespace vk {
 class Context;
 class FramePool;
 }
+namespace fx {
+class Upscaler;
+}
 
 // Presents the latest pool frame to the swapchain, letterboxed, once per
 // display refresh (or as fast as the present mode allows).
@@ -29,6 +32,10 @@ public:
 
     void notifyResize() { needs_recreate_ = true; }
 
+    // When set, frames are run through the Anime4K pass before presentation.
+    // Pass nullptr to disable.
+    void setUpscaler(fx::Upscaler* u) { upscaler_ = u; }
+
     uint64_t presentedFrames() const { return presented_; }
     // EMA of (present time - capture time) in milliseconds, -1 before data
     double latencyMs() const { return latency_ms_; }
@@ -44,6 +51,7 @@ private:
     bool needs_recreate_ = false;
     uint64_t presented_ = 0;
     double latency_ms_ = -1.0;
+    fx::Upscaler* upscaler_ = nullptr;
 };
 
 } // namespace lsfg

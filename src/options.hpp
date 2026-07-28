@@ -25,6 +25,11 @@ struct Options {
     bool allow_fp16 = false;     // load low-precision shader variants if supported
     bool fg_probe = false;       // load the LSFG backend, report, and exit
     std::string control_socket;  // Unix socket for the GUI/runtime control
+
+    // Anime4K-style upscaling (milestone 5)
+    bool upscale = false;        // enable the Anime4K compute pass
+    float a4k_strength = 0.4f;   // line push/thinning strength
+    float a4k_sharpness = 0.35f; // detail restoration
 };
 
 } // namespace lsfg

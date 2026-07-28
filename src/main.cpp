@@ -1,6 +1,7 @@
 #include "capture.hpp"
 #include "control.hpp"
 #include "fg/frame_gen.hpp"
+#include "fx/upscaler.hpp"
 #include "log.hpp"
 #include "options.hpp"
 #include "portal.hpp"
@@ -44,6 +45,9 @@ static void printUsage() {
         "      --fp16               load low-precision LSFG shaders if supported\n"
         "      --fg-probe           load the LSFG backend, report, and exit\n"
         "      --control-socket P   Unix socket for the GUI / runtime control\n"
+        "      --upscale            Anime4K-style upscale/enhance pass\n"
+        "      --a4k-strength F     line thinning strength 0..1 (default 0.40)\n"
+        "      --a4k-sharpness F    detail restoration 0..1 (default 0.35)\n"
         "      --no-restore         always show the window picker\n"
         "      --validate           enable Vulkan validation layers\n"
         "  -v, --verbose            debug logging\n"
@@ -96,6 +100,9 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"flow-scale", required_argument, nullptr, 1011},
         {"overlay", no_argument, nullptr, 1012},
         {"control-socket", required_argument, nullptr, 1013},
+        {"upscale", no_argument, nullptr, 1014},
+        {"a4k-strength", required_argument, nullptr, 1015},
+        {"a4k-sharpness", required_argument, nullptr, 1016},
         {"verbose", no_argument, nullptr, 'v'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
@@ -120,6 +127,9 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1011: opts.flow_scale = std::atof(optarg); break;
         case 1012: opts.overlay = true; break;
         case 1013: opts.control_socket = optarg; break;
+        case 1014: opts.upscale = true; break;
+        case 1015: opts.a4k_strength = std::atof(optarg); break;
+        case 1016: opts.a4k_sharpness = std::atof(optarg); break;
         case 'h': printUsage(); return false;
         default: printUsage(); return false;
         }
@@ -240,8 +250,24 @@ static int run(const Options& opts) {
         default: return VK_PRESENT_MODE_FIFO_KHR;
         }
     };
+    // Anime4K upscale/enhance pass (shared by passthrough and frame-gen paths).
+    fx::Upscaler upscaler;
+    bool upscale_ok = upscaler.init(ctx);
+    bool upscale_on = false;
+    if (opts.upscale && upscale_ok) {
+        upscaler.setStrength(opts.a4k_strength);
+        upscaler.setSharpness(opts.a4k_sharpness);
+        renderer.setUpscaler(&upscaler);
+        upscale_on = true;
+        logInfo(TAG, "Anime4K upscaling enabled (strength %.2f, sharpness %.2f)",
+                opts.a4k_strength, opts.a4k_sharpness);
+    }
+
     LiveSettings live;
     LiveStats lstats;
+    live.upscale.store(upscale_on);
+    live.a4k_strength.store(opts.a4k_strength);
+    live.a4k_sharpness.store(opts.a4k_sharpness);
     live.multiplier.store(opts.multiplier);
     live.flow_scale.store(opts.flow_scale);
     live.present_mode.store(presentToInt(opts.present_mode));
@@ -310,6 +336,15 @@ static int run(const Options& opts) {
             if (sc != applied_scenecut) {
                 capture.setSceneCutPct(sc);
                 applied_scenecut = sc;
+            }
+            bool up = live.upscale.load() && upscale_ok;
+            if (up != upscale_on) {
+                renderer.setUpscaler(up ? &upscaler : nullptr);
+                upscale_on = up;
+            }
+            if (upscale_on) {
+                upscaler.setStrength(live.a4k_strength.load());
+                upscaler.setSharpness(live.a4k_sharpness.load());
             }
         }
 
@@ -422,6 +457,8 @@ static int run(const Options& opts) {
     }
 
     capture.stop();
+    renderer.setUpscaler(nullptr);
+    upscaler.destroy(ctx);
     if (fg_active)
         fg.close(ctx);
     renderer.destroy();
