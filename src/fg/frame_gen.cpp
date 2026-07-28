@@ -18,16 +18,25 @@ static const char* TAG = "framegen";
 // ------------------------------------------------------------- DLL discovery
 
 std::filesystem::path FrameGen::resolveDllPath(const std::string& explicit_path) {
+    std::error_code ec;
+    auto usable = [&](const std::filesystem::path& p) {
+        return !p.empty() && std::filesystem::exists(p, ec);
+    };
+
     if (!explicit_path.empty())
-        return explicit_path;
+        return explicit_path; // honour the user's choice, even if missing
     if (const char* env = std::getenv("LSFG_DLL_PATH"); env && *env)
         return env;
+
     const char* home = std::getenv("HOME");
     if (!home)
         return {};
-    std::filesystem::path conf =
-        std::filesystem::path(home) / ".config" / "lsfg-vk" / "conf.toml";
-    std::ifstream f(conf);
+    const std::filesystem::path h(home);
+
+    // lsfg-vk's configured path first — but only if it still resolves. Drives
+    // get remounted (e.g. /run/media/... -> /var/mnt/...), which leaves that
+    // config stale, so fall through to a search rather than just failing.
+    std::ifstream f(h / ".config" / "lsfg-vk" / "conf.toml");
     std::string line;
     while (std::getline(f, line)) {
         auto pos = line.find("dll");
@@ -38,8 +47,49 @@ std::filesystem::path FrameGen::resolveDllPath(const std::string& explicit_path)
             continue;
         auto q1 = line.find('"', eq);
         auto q2 = q1 == std::string::npos ? std::string::npos : line.find('"', q1 + 1);
-        if (q1 != std::string::npos && q2 != std::string::npos)
-            return line.substr(q1 + 1, q2 - q1 - 1);
+        if (q1 != std::string::npos && q2 != std::string::npos) {
+            std::filesystem::path p = line.substr(q1 + 1, q2 - q1 - 1);
+            if (usable(p))
+                return p;
+            logWarn(TAG, "lsfg-vk config points at %s, which no longer exists "
+                         "(drive remounted?) - searching for Lossless.dll",
+                    p.c_str());
+            break;
+        }
+    }
+
+    // Common Steam library roots, including secondary drives.
+    static const char* kSuffix =
+        "steamapps/common/Lossless Scaling/Lossless.dll";
+    std::vector<std::filesystem::path> roots = {
+        h / ".local/share/Steam",
+        h / ".steam/steam",
+        h / ".var/app/com.valvesoftware.Steam/data/Steam",
+    };
+    for (const char* base : {"/var/mnt", "/run/media", "/mnt", "/media"}) {
+        std::filesystem::path bp(base);
+        if (!std::filesystem::exists(bp, ec))
+            continue;
+        // one or two levels down: /var/mnt/games/SteamLibrary, /run/media/user/disk/...
+        for (auto lvl1 : std::filesystem::directory_iterator(bp, ec)) {
+            if (!lvl1.is_directory(ec))
+                continue;
+            roots.push_back(lvl1.path() / "SteamLibrary");
+            roots.push_back(lvl1.path() / "Steam");
+            for (auto lvl2 : std::filesystem::directory_iterator(lvl1.path(), ec)) {
+                if (lvl2.is_directory(ec)) {
+                    roots.push_back(lvl2.path() / "SteamLibrary");
+                    roots.push_back(lvl2.path() / "Steam");
+                }
+            }
+        }
+    }
+    for (const auto& r : roots) {
+        std::filesystem::path cand = r / kSuffix;
+        if (usable(cand)) {
+            logInfo(TAG, "found Lossless.dll at %s", cand.c_str());
+            return cand;
+        }
     }
     return {};
 }

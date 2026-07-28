@@ -327,6 +327,7 @@ static int run(const Options& opts) {
     float applied_flow = opts.flow_scale;
     bool applied_overlay = opts.overlay, applied_fs = opts.fullscreen;
     int applied_scenecut = 45;
+    bool fg_load_failed = false;
     int applied_out_w = opts.out_w, applied_out_h = opts.out_h;
     uint32_t cur_w = 0, cur_h = 0;
 
@@ -346,11 +347,20 @@ static int run(const Options& opts) {
         {
             bool want_fg = live.frame_gen.load();
             if (want_fg && !fg_active) {
-                if (fg.loaded() || fg.load(ctx, opts))
+                if (fg.loaded() || fg.load(ctx, opts)) {
                     fg_active = true;
+                    logInfo(TAG, "frame generation enabled at runtime");
+                } else if (!fg_load_failed) {
+                    // Report once; the loop would otherwise retry every frame.
+                    fg_load_failed = true;
+                    logError(TAG, "frame generation could not be enabled; "
+                                  "leaving it off");
+                    live.frame_gen.store(false);
+                }
             } else if (!want_fg && fg_active) {
                 fg.close(ctx);
                 fg_active = false;
+                logInfo(TAG, "frame generation disabled at runtime");
             }
             int m = live.multiplier.load();
             float fl = live.flow_scale.load();
