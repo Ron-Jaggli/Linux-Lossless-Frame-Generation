@@ -1,84 +1,92 @@
 # PLAN — Linux-Lossless-Frame-Generation (lsfg-cap)
 
-## Phase 1: Recon baseline (2026-07-05)
+> **Rewritten 2026-07-28.** Earlier revisions of this file described an empty
+> repository and planned work that has since been built, run, and validated on
+> real hardware. Read the state below before planning anything.
 
-**Repository contents:** exactly one file, `README.md`, containing the single
-line `# Linux-Lossless-Frame-Generation`. One commit (`a24407f "Initial
-commit"`) on both `main` and the working branch.
+## Current state: working end to end
 
-**Build files:** none. No `CMakeLists.txt`, no `Cargo.toml`, no Makefile.
+`lsfg-cap` captures a window via the xdg-desktop-portal ScreenCast API,
+detects unique frames, interpolates between them with Lossless Scaling's
+shaders, optionally upscales with an Anime4K-style pass, and presents the
+result in its own Vulkan window. A separate Qt/QML panel drives it live.
 
-**CI config:** none. No `.github/workflows/`.
+Verified on: Bazzite (Fedora 43 base), KDE Plasma / Wayland, NVIDIA RTX
+3060 Ti, Crunchyroll in Firefox.
 
-**Modules:** none. There is no source code.
+| Area | State |
+|---|---|
+| Capture (PipeWire + portal, DMA-BUF w/ SHM fallback) | done |
+| DRM black-frame test (`--drm-test`) | done — capture is **not** black |
+| Duplicate detection + cadence recovery | done |
+| LSFG interpolation 2×/3×/4× | done — confirmed visibly smoother |
+| Scene-cut handling, stall fallback | done |
+| Anime4K-style upscaling + presets | done |
+| Qt/QML control panel, live settings over a socket | done |
+| `--overlay` takeover mode | implemented, lightly tested |
 
-**Build & test baseline:** nothing to build, nothing to run. Baseline is
-"empty repo compiles trivially, zero tests exist, nothing is broken."
-
-**Conclusion:** an "edit pass" over existing code is impossible — the project
-must first be bootstrapped. This plan therefore proposes the initial project
-skeleton and a set of small, independently buildable increments. The Phase 2
-rules (buildable increments, imperative commits, no drive-by reformatting,
-preserve public interfaces) still govern the work; they are simply trivially
-satisfied at the start.
-
-## Proposed scope
-
-A standalone Linux frame-generation pipeline ("lsfg-cap"):
-**capture → analyze → interpolate → present/emit**. It captures frames from a
-source (screen via PipeWire, or a file/synthetic source for testing), detects
-frame cadence, synthesizes intermediate frames, and emits the result at a
-higher effective frame rate.
-
-## Proposed technical decisions
-
-| Decision | Choice | Why |
-|---|---|---|
-| Language | C++20 | Vulkan + PipeWire ecosystem is C/C++-native; matches prior art (lsfg-vk) |
-| Build | CMake ≥ 3.22 | Standard for this stack; easy CI integration |
-| Tests | Catch2 v3 via FetchContent | Header-friendly, no system dependency |
-| CI | GitHub Actions, `ubuntu-latest` | Build + `ctest` on every push/PR |
-| GPU path | Vulkan compute, runtime-detected | CI machines have no GPU, so CI runs the CPU reference path only |
-| License | MIT (pending owner approval) | Permissive default; see open questions |
-
-## Planned module map
+## Architecture
 
 ```
-src/
-  core/      Frame, FrameClock, timing math, cadence detector (pure, unit-testable)
-  capture/   FrameSource interface; FileSource (headless/CI), PipeWireSource (runtime)
-  interp/    Interpolator interface; CpuBlendInterpolator (reference), VulkanInterpolator (later)
-  present/   FrameSink interface; FileSink (CI-testable), window/swapchain sink (later)
-  cli/       argument parsing, pipeline assembly, main()
-tests/       unit tests per core module + end-to-end smoke test on synthetic frames
-.github/workflows/ci.yml
+portal ScreenCast ─▶ Capture (PipeWire thread)
+                        │  160x90 GPU fingerprint -> unique? scene cut?
+                        ▼
+                  FramePool (triple-buffered VkImages)
+                        │
+                        ▼
+                  FrameGen ──▶ lsfg-vk-backend (its own VkDevice)
+                        │        OPAQUE_FD images + timeline semaphore
+                        │        two real frames in -> N generated out
+                        ▼
+                  time-paced presentation ──▶ fx::Upscaler ──▶ swapchain
 ```
 
-## Increments (each one: build clean, tests green, then commit)
+Key files: `src/capture.cpp` (dedup/cadence), `src/fg/frame_gen.cpp`
+(interpolation + pacing), `src/fg/exchange.cpp` (OPAQUE_FD sharing),
+`src/fx/upscaler.cpp` + `shaders/anime4k.comp`, `src/control.cpp` (socket),
+`ui/` (Qt panel). The LSFG backend is vendored at `third_party/lsfg-vk`
+(submodule, GPL-3.0).
 
-1. **Scaffolding** — `CMakeLists.txt`, `.gitignore`, expanded `README.md`,
-   CI workflow; a stub executable and an empty-but-running test suite.
-2. **Core types & timing** — `Frame`, `FrameClock`, cadence detector, with
-   unit tests (this is where most of the pure logic lives).
-3. **Capture layer** — `FrameSource` interface plus `FileSource` /
-   `SyntheticSource` so everything downstream is testable headless;
-   PipeWire backend added behind the same interface afterwards.
-4. **CPU reference interpolator** — deterministic blend-based synthesis,
-   verified against synthetic frame pairs in tests.
-5. **CLI + end-to-end smoke test** — wire source → interpolator → sink;
-   CI runs the full pipeline on synthetic input.
-6. **Vulkan path (stretch)** — compute-shader interpolation behind runtime
-   detection; never required by CI.
+## Hard-won facts — do not re-derive these
 
-Commits stay small and imperative ("Add cadence detector", "Wire CLI
-pipeline"). No increment lands with a red build or failing tests.
+- **The LSFG shaders are SPIR-V**, shipped as PE resources inside
+  `Lossless.dll`. No DXBC→SPIR-V transpiler is required.
+- **Timeline lockstep:** app and backend both start `idx` at 1 and advance by
+  `multiplier` per frame. Signalling out of step (e.g. an extra warm-up
+  signal) makes every subsequent wait time out and freezes the window.
+- **Layouts:** source images stay `TRANSFER_DST_OPTIMAL` after copy-in; dest
+  images are read as `TRANSFER_SRC_OPTIMAL`.
+- **Formats:** capture is B8G8R8A8, internal working images are R8G8B8A8. Use
+  `vkCmdBlitImage` (converts) not `vkCmdCopyImage` (raw bytes → red/blue swap).
+- **KDE/Wayland delivers damage-driven uniques**, not a fixed-rate stream, so
+  23.976 fps content reads as a steady ~23.8 fps and pulldown detection rarely
+  fires. The cadence tracker handles both delivery styles.
+- **Anime is limited animation**: dialogue is genuinely ~8–12 unique fps
+  (drawings held 2–3 frames). A fingerprint coarser than ~160x90 averages a
+  moving mouth away and misreads a real frame as a duplicate.
+- **Never interpolate across a scene cut** — it melts one shot into the next.
+  Also never hold a generated frame when the source stalls; step to the real
+  frame, since a generated frame is only valid at its own instant.
+- **Input forwarding was tried and reverted.** RemoteDesktop-portal injection
+  does work, but grants cannot persist, which forces the picker open every run
+  and invites capturing this tool's own window (infinite mirror). Do not
+  re-add without solving self-capture and overlay pointer interception.
+- The games drive may be mounted at `/var/mnt/games` **or**
+  `/run/media/<user>/<uuid>`; `Lossless.dll` lookup validates the configured
+  path and searches known Steam roots when it has gone stale.
 
-## Open questions for review
+## Remaining work
 
-1. **Language:** C++/CMake proposed above — or would you prefer Rust/Cargo?
-   (The task mentioned both `CMakeLists.txt` and `Cargo.toml`.)
-2. **Product shape:** standalone capture-and-interpolate tool (assumed from
-   "cap"), or a Vulkan layer injected into games like lsfg-vk?
-3. **License:** MIT acceptable, or GPL?
-4. **Baseline targets:** minimum Vulkan version / GPU generation, and is
-   X11 support required or is Wayland/PipeWire-only fine?
+1. Config file (`~/.config/lsfg-cap/config.toml`) for defaults.
+2. Reopen the interpolation context on source resize (opened once today).
+3. Cadence-locked pacing for irregular sources.
+4. Verify `--overlay` more thoroughly (present-rate behaviour under KWin).
+5. Latency telemetry through the frame-gen path (only the passthrough path
+   currently updates the EMA).
+
+## Ground rules
+
+- Build inside a container on immutable hosts, and verify with a real run —
+  a successful compile proves very little here.
+- Do not bundle Lossless Scaling assets; read them from the user's own copy.
+- The project is GPL-3.0 (it links lsfg-vk's backend).

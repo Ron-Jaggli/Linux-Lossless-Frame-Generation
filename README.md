@@ -17,22 +17,42 @@ PipeWire screencast (xdg-desktop-portal, DMA-BUF zero-copy w/ SHM fallback)
 
 ## Status
 
+All milestones are implemented and validated on real content (Crunchyroll in
+Firefox, KDE/Wayland, RTX 3060 Ti).
+
 | Milestone | State |
 |---|---|
 | 0 — DRM black-frame test (`--drm-test`) | done — verified NOT black on Crunchyroll/Firefox (max luma ~179) |
-| 1 — capture → display passthrough | done — DMA-BUF, ~20 ms end-to-end delay |
-| 2 — duplicate detection + source cadence recovery | done — fingerprint + damage dedup, pulldown detection |
-| 3 — LSFG shader integration, 2x interpolation | not started |
-| 4 — 3x/4x, cadence-locked interpolation, polish | not started |
+| 1 — capture → display passthrough | done — DMA-BUF, ~25 ms end-to-end delay |
+| 2 — duplicate detection + source cadence recovery | done — 160×90 fingerprint + damage dedup, cadence tracker |
+| 3 — LSFG interpolation | done — 2×/3×/4×, time-paced, confirmed visibly smoother |
+| 4 — polish | partial — scene-cut handling, `--overlay`, Anime4K upscaling, Qt control panel |
 
-Milestone 3 will consume Lossless Scaling's shipped shaders the same way
+Frame generation consumes Lossless Scaling's shipped shaders the same way
 lsfg-vk does — **you must own Lossless Scaling on Steam**; no assets are
-bundled here.
+bundled here, they are read from your own copy at runtime.
+
+### Extras beyond the original scope
+
+- **Anime4K-style upscaling** (`--upscale` / `--preset`) — a compute-shader
+  reimplementation of the classic Anime4K gradient algorithm, applied to real
+  *and* interpolated frames.
+- **Qt/QML control panel** (`lsfg-cap-ui`) — live runtime control over a Unix
+  socket: multiplier, flow scale, scene-cut sensitivity, upscale presets,
+  present mode, overlay/fullscreen, with live stats.
 
 ## Building
 
 Dependencies (Fedora names): `cmake ninja-build gcc-c++ pipewire-devel
-vulkan-loader-devel vulkan-headers SDL3-devel libportal-devel glib2-devel`.
+vulkan-loader-devel vulkan-headers SDL3-devel libportal-devel glib2-devel
+glslang`, plus `qt6-qtbase-devel qt6-qtdeclarative-devel` for the optional
+control panel (skipped automatically if Qt6 is absent).
+
+Clone with submodules — the LSFG backend is vendored from lsfg-vk:
+
+```sh
+git clone --recurse-submodules https://github.com/Ron-Jaggli/Linux-Lossless-Frame-Generation
+```
 
 On an immutable distro (Bazzite/Silverblue), build inside a distrobox:
 
@@ -51,13 +71,34 @@ inside the box: `distrobox enter lsfg-dev -- ./build/lsfg-cap`.
 ## Usage
 
 ```sh
-lsfg-cap                     # pick a window, passthrough at display refresh
-lsfg-cap --drm-test          # milestone 0: is the capture black? (exit 2 = black)
-lsfg-cap -m 3 --fullscreen   # multiplier is parsed now, applied in milestone 3
-lsfg-cap --present-mode mailbox --no-dmabuf --verbose
+# frame generation + Anime4K upscaling (the usual way to run it)
+lsfg-cap --fg --preset 1080p-1440p
+
+lsfg-cap                     # passthrough only, no interpolation
+lsfg-cap --fg -m 4           # 4x interpolation (3 generated frames per pair)
+lsfg-cap --fg --overlay      # borderless always-on-top fullscreen takeover
+lsfg-cap --drm-test          # is the capture black? (exit 2 = black)
+lsfg-cap --fg-probe          # check the LSFG backend loads, then exit
 ```
 
+Upscale presets: `720p-1440p`, `1080p-4k`, `1080p-1440p`, `1440p-4k`,
+`sharpen`. Each sets an output resolution plus tuning suited to that scale
+factor; `--preset` implies `--upscale`.
+
 Keys: `F` fullscreen, `Esc`/`Q` quit.
+
+### Control panel
+
+Start the engine with a control socket, then run the UI against it:
+
+```sh
+lsfg-cap --fg --preset 1080p-1440p --control-socket /tmp/lsfg-cap.sock
+lsfg-cap-ui /tmp/lsfg-cap.sock
+```
+
+Everything in the panel applies live — no restart. The engine sends its actual
+settings on connect, so the controls start in sync, and streams stats back
+(source cadence, capture/unique/present fps, latency, capture path).
 
 The portal window picker appears on first run; the grant is remembered via a
 portal restore token (`~/.config/lsfg-cap/restore_token`), so later runs
@@ -114,7 +155,39 @@ building on it.
   duplicate/unique stream feeds a cadence tracker that recovers the true
   source fps and names the repaint pattern (e.g. `3:2 pulldown`) in the
   per-second stats line. `--no-dedup` presents every frame for comparison.
-- **Milestone 3:** LSFG shader chain lifted per lsfg-vk's approach, reading
-  `Lossless.dll` from your Steam library (path autodetected from lsfg-vk's
-  config when present).
-- **Config file** (`~/.config/lsfg-cap/config.toml`) for defaults; GUI later.
+- **Milestone 3 (done):** links `lsfg-vk-backend` (GPL-3.0, vendored as a
+  submodule), which extracts the SPIR-V shaders from your `Lossless.dll` — no
+  transpiler needed, they ship as SPIR-V PE resources. Frames are exchanged
+  over OPAQUE_FD-shared images plus a timeline semaphore; app and backend
+  advance the timeline in lockstep. Presentation is **time-paced**: the
+  previous real frame is shown for the first 1/N of each source interval, then
+  the generated frames, evenly spaced. That costs one source frame of latency
+  (the "buffer one frame ahead" requirement) and is what makes 2× actually
+  look smoother rather than flashing a generated frame next to a real one.
+- **Scene cuts:** interpolating across a cut warps one shot into the next
+  (a melting artifact). The dedup fingerprint doubles as a cut detector — when
+  most of the frame changes at once, the generated frames are dropped and the
+  new real frame is shown immediately. When the source stalls (a held cel, a
+  pause), presentation settles on the newest *real* frame rather than freezing
+  on a synthesized midpoint.
+- **Anime4K (done):** Anime4K ships as mpv GLSL hook shaders, which cannot be
+  loaded into a Vulkan pipeline, so `shaders/anime4k.comp` reimplements the
+  classic gradient algorithm: Catmull-Rom upscale, Sobel luma-gradient line
+  detection, the "push" step that thins/darkens lineart, and a
+  neighbourhood-clamped unsharp pass. Compiled to SPIR-V at build time.
+- **Still open:** config file for defaults; window-resize reopen of the
+  interpolation context; cadence-locked pacing against irregular sources.
+
+## Notes from bringing this up on real hardware
+
+- On KDE/Wayland the compositor delivers **damage-driven unique frames**, not
+  a fixed-rate stream, so 23.976 fps content reads as a steady ~23.8 fps and a
+  3:2 pulldown detector rarely fires. The cadence tracker handles both.
+- TV anime uses **limited animation**: dialogue is genuinely ~8–12 unique fps
+  (drawings held for 2–3 frames) while pans run at ~24. The dedup fingerprint
+  must be fine enough (160×90, not 48×27) or a talking character's mouth
+  averages away and a real frame is misread as a duplicate.
+- Input forwarding (clicking through to the captured window) was implemented
+  via the RemoteDesktop portal and then **reverted**: it works, but the portal
+  refuses to persist remote-control grants, so the picker opens every run and
+  it becomes easy to capture this tool's own window into an infinite mirror.
