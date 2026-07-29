@@ -15,7 +15,7 @@ ApplicationWindow {
     Connections {
         target: backend
         function onStateSync(fg, multiplier, flow, present, overlay,
-                             fullscreen, scenecut, upscale, a4kS, a4kSh) {
+                             fullscreen, scenecut, dedup, upscale, a4kS, a4kSh) {
             fgSwitch.checked = fg
             multiplierGroup.value = multiplier
             flowSlider.value = flow
@@ -24,6 +24,7 @@ ApplicationWindow {
             overlaySwitch.checked = overlay
             fullscreenSwitch.checked = fullscreen
             sceneSlider.value = scenecut
+            dedupSlider.value = dedup
             upSwitch.checked = upscale
             a4kStrength.value = a4kS
             a4kSharp.value = a4kSh
@@ -84,6 +85,12 @@ ApplicationWindow {
                     }
                     Label { text: "capture / unique"; color: win.muted }
                     Label { color: win.fg; text: backend.captureFps.toFixed(1) + " / " + backend.uniqueFps.toFixed(1) + " fps" }
+                    Label { text: "generated"; color: win.muted }
+                    Label {
+                        color: backend.generatedFps > 0 ? "#9ece6a" : win.muted
+                        text: backend.generatedFps.toFixed(1) + " fps  (shown "
+                              + backend.genShownFps.toFixed(0) + "/s)"
+                    }
                     Label { text: "present"; color: win.muted }
                     Label { color: win.fg; text: backend.presentFps.toFixed(1) + " fps" }
                     Label { text: "video delay"; color: win.muted }
@@ -244,6 +251,26 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     height: 1
                     color: "#2a2e38"
+                }
+
+                Label {
+                    text: "New-frame sensitivity: " + dedupSlider.value + "%"
+                    color: win.muted
+                }
+                Slider {
+                    id: dedupSlider
+                    Layout.fillWidth: true
+                    from: 1; to: 100; value: 90; stepSize: 1
+                    onMoved: backend.setDedup(Math.round(value))
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 10
+                    color: win.muted
+                    text: "How readily a repaint counts as a new frame. Lower = "
+                          + "more frames treated as duplicates (generation stops "
+                          + "sooner); higher = subtle motion still generates."
                 }
 
                 Label { text: "Present mode"; color: win.muted }

@@ -395,6 +395,7 @@ bool FrameGen::generate(vk::Context& ctx, VkImage src_frame, bool scene_cut) {
         display_slots_.push_back(holds_[cur_hold_].image); // previous real
         for (auto& d : dest_)
             display_slots_.push_back(d.image);             // interpolated
+        gen_produced_.fetch_add(dest_.size());
     }
     have_pair_ = true;
     cur_hold_ = next_hold;
@@ -426,6 +427,8 @@ bool FrameGen::presentPaced(vk::Context& ctx, Renderer& renderer) {
     size_t slot = size_t(frac * double(n));
     if (slot >= n)
         slot = n - 1;
+    if (slot > 0) // slot 0 is the real frame; the rest are interpolated
+        gen_presented_.fetch_add(1);
     return renderer.presentImage(ctx, display_slots_[slot], width_, height_,
                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 }

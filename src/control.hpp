@@ -19,6 +19,7 @@ struct LiveSettings {
     std::atomic<bool> overlay{false};
     std::atomic<bool> fullscreen{false};
     std::atomic<int> scenecut_pct{45}; // % of fingerprint that = a scene cut
+    std::atomic<int> dedup_sens{90};   // 1..100, duplicate-detection sensitivity
     std::atomic<float> flow_scale{1.0f};
     std::atomic<bool> frame_gen{false};
     std::atomic<bool> upscale{false};       // Anime4K pass
@@ -36,6 +37,8 @@ struct LiveStats {
     std::atomic<double> capture_fps{0.0};
     std::atomic<double> unique_fps{0.0};
     std::atomic<double> present_fps{0.0};
+    std::atomic<double> generated_fps{0.0};   // interpolated frames produced/s
+    std::atomic<double> gen_shown_fps{0.0};   // interpolated frames shown/s
     std::atomic<double> source_fps{0.0};
     std::atomic<double> latency_ms{-1.0};
     std::atomic<bool> using_dmabuf{false};

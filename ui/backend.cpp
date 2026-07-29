@@ -60,7 +60,7 @@ void Backend::parseState(const QString& json) {
                    o.value("flow").toDouble(1.0), o.value("present").toString(),
                    o.value("overlay").toInt() != 0,
                    o.value("fullscreen").toInt() != 0,
-                   o.value("scenecut").toInt(45),
+                   o.value("scenecut").toInt(45), o.value("dedup").toInt(90),
                    o.value("upscale").toInt() != 0,
                    o.value("a4k_strength").toDouble(0.4),
                    o.value("a4k_sharpness").toDouble(0.35));
@@ -75,6 +75,8 @@ void Backend::parseStats(const QString& json) {
     m_captureFps = o.value("capture_fps").toDouble();
     m_uniqueFps = o.value("unique_fps").toDouble();
     m_presentFps = o.value("present_fps").toDouble();
+    m_generatedFps = o.value("generated_fps").toDouble();
+    m_genShownFps = o.value("gen_shown_fps").toDouble();
     m_sourceFps = o.value("source_fps").toDouble();
     m_latencyMs = o.value("latency_ms").toDouble();
     m_dmabuf = o.value("dmabuf").toInt() != 0;

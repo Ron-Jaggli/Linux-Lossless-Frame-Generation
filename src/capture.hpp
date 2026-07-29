@@ -53,6 +53,10 @@ public:
     void setDedup(bool v) { dedup_.store(v); }
     // percent of the fingerprint that must change to flag a scene cut
     void setSceneCutPct(int p) { scenecut_pct_.store(p); }
+    // 1..100; higher = more willing to call a frame unique (fewer changed
+    // fingerprint pixels needed). Too low freezes on subtle motion; too high
+    // treats compositor noise as new frames.
+    void setDedupSensitivity(int s) { dedup_sens_.store(s); }
 
 private:
     // PipeWire callbacks (run on the PipeWire loop thread)
@@ -113,6 +117,7 @@ private:
     bool have_prev_fp_ = false;
     bool scene_cut_ = false; // last unique frame was a scene cut / huge jump
     std::atomic<int> scenecut_pct_{45};
+    std::atomic<int> dedup_sens_{90};
 
     std::unordered_map<pw_buffer*, vk::ImportedImage> imports_;
 

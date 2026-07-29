@@ -675,10 +675,15 @@ bool Capture::readFingerprint() {
             if (psad > 12) // dither is ~3-6; real edges move by tens
                 changed++;
         }
-        // Biased toward sensitivity: a moving mouth may light only a few
-        // fingerprint pixels, and a false "unique" merely wastes compute while
-        // a false "duplicate" freezes the output.
-        unique = changed >= 2;
+        // How many changed pixels count as a new frame. Sensitivity is
+        // deliberately non-linear: the useful range is all near the top, since
+        // a moving mouth lights only a handful of pixels in the thumbnail.
+        //   100% -> 1 px, 90% (default) -> 2 px, 50% -> 50 px, 0% -> 200 px.
+        // Biased toward sensitivity because a false "unique" merely wastes
+        // compute while a false "duplicate" freezes the output.
+        double s = double(std::clamp(dedup_sens_.load(), 0, 100)) / 100.0;
+        int need = std::max(1, int(200.0 * (1.0 - s) * (1.0 - s) + 0.5));
+        unique = changed >= need;
         // Scene cut / huge jump: when most of the frame changes at once, the
         // two frames are not motion-adjacent and interpolating between them
         // produces melting/ghosting artifacts. Flag it so frame generation can

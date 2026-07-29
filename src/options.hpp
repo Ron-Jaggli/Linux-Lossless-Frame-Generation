@@ -14,6 +14,7 @@ struct Options {
     double drm_test_seconds = 12.0;
     bool no_dmabuf = false;      // force SHM capture path
     bool no_dedup = false;       // publish every frame (still measures cadence)
+    int dedup_sensitivity = 90;  // 1..100; higher = more frames judged unique
     bool validate = false;       // enable Vulkan validation layers
     bool verbose = false;
     bool no_restore = false;     // ignore saved portal restore token

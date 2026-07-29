@@ -39,6 +39,8 @@ static void printUsage() {
         "      --drm-test-seconds S sampling duration for --drm-test (default 12)\n"
         "      --no-dmabuf          force the SHM (CPU copy) capture path\n"
         "      --no-dedup           present every frame (skip duplicate detection)\n"
+        "      --dedup-sensitivity N  1..100, how readily a frame counts as new\n"
+        "                             (default 90; lower = more duplicates)\n"
         "      --fg                 enable LSFG frame generation (interpolation)\n"
         "      --dll PATH           Lossless.dll for frame gen (else autodetect)\n"
         "      --flow-scale F       LSFG motion flow scale (default 1.0)\n"
@@ -96,6 +98,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"no-restore", no_argument, nullptr, 1004},
         {"validate", no_argument, nullptr, 1005},
         {"no-dedup", no_argument, nullptr, 1006},
+        {"dedup-sensitivity", required_argument, nullptr, 1019},
         {"dll", required_argument, nullptr, 1007},
         {"fp16", no_argument, nullptr, 1008},
         {"fg-probe", no_argument, nullptr, 1009},
@@ -124,6 +127,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1004: opts.no_restore = true; break;
         case 1005: opts.validate = true; break;
         case 1006: opts.no_dedup = true; break;
+        case 1019: opts.dedup_sensitivity = std::atoi(optarg); break;
         case 1007: opts.dll_path = optarg; break;
         case 1008: opts.allow_fp16 = true; break;
         case 1009: opts.fg_probe = true; break;
@@ -203,6 +207,7 @@ static int run(const Options& opts) {
     live.a4k_sharpness.store(opts.a4k_sharpness);
     live.out_w.store(opts.out_w);
     live.out_h.store(opts.out_h);
+    live.dedup_sens.store(opts.dedup_sensitivity);
     live.present_mode.store(opts.present_mode == "mailbox"
                                 ? int(PresentMode::Mailbox)
                             : opts.present_mode == "immediate"
@@ -265,6 +270,7 @@ static int run(const Options& opts) {
     // In DRM-test mode present every delivered frame so luminance is sampled
     // as widely as possible; dedup would drop identical repaints unread.
     capture.setDedup(!opts.no_dedup && !opts.drm_test);
+    capture.setDedupSensitivity(opts.dedup_sensitivity);
     if (!capture.start(ctx, pool, portal.stream().pipewire_fd,
                        portal.stream().node_id, !opts.no_dmabuf))
         return 1;
@@ -327,6 +333,7 @@ static int run(const Options& opts) {
     float applied_flow = opts.flow_scale;
     bool applied_overlay = opts.overlay, applied_fs = opts.fullscreen;
     int applied_scenecut = 45;
+    int applied_dedup = opts.dedup_sensitivity;
     bool fg_load_failed = false;
     int applied_out_w = opts.out_w, applied_out_h = opts.out_h;
     uint32_t cur_w = 0, cur_h = 0;
@@ -335,6 +342,7 @@ static int run(const Options& opts) {
     double t_last_stats = t_start;
     uint64_t last_cap_frames = 0, last_unique = 0, last_presented = 0;
     uint64_t last_fg_seq = 0;
+    uint64_t last_gen_produced = 0, last_gen_shown = 0;
     bool verdict_logged = false;
 
     while (!g_quit.load()) {
@@ -390,6 +398,11 @@ static int run(const Options& opts) {
             if (sc != applied_scenecut) {
                 capture.setSceneCutPct(sc);
                 applied_scenecut = sc;
+            }
+            int ds = live.dedup_sens.load();
+            if (ds != applied_dedup) {
+                capture.setDedupSensitivity(ds);
+                applied_dedup = ds;
             }
             bool up = live.upscale.load() && upscale_ok;
             if (up != upscale_on) {
@@ -470,16 +483,31 @@ static int run(const Options& opts) {
                               cad.source_fps, cad.pattern.c_str());
             else
                 std::snprintf(src, sizeof(src), "source     - [measuring]");
+            uint64_t gp = fg_active ? fg.generatedProduced() : 0;
+            uint64_t gs = fg_active ? fg.generatedPresented() : 0;
+            double gen_fps = double(gp - last_gen_produced) / dt;
+            double gen_shown = double(gs - last_gen_shown) / dt;
+            last_gen_produced = gp;
+            last_gen_shown = gs;
+
+            char gen[48];
+            if (fg_active)
+                std::snprintf(gen, sizeof(gen), "gen %4.1f/s (shown %4.1f/s)",
+                              gen_fps, gen_shown);
+            else
+                std::snprintf(gen, sizeof(gen), "gen off");
             logInfo(TAG,
-                    "capture %5.1f fps (%s) | unique %5.1f fps | %s | "
+                    "capture %5.1f fps (%s) | unique %5.1f fps | %s | %s | "
                     "present %5.1f fps | delay %5.1f ms | luma %.0f/%.0f",
                     double(cf - last_cap_frames) / dt,
                     capture.usingDmaBuf() ? "dmabuf" : "shm",
-                    double(uf - last_unique) / dt, src,
+                    double(uf - last_unique) / dt, src, gen,
                     double(pf - last_presented) / dt, renderer.latencyMs(),
                     capture.lastLuma(), capture.maxLuma());
             lstats.capture_fps.store(double(cf - last_cap_frames) / dt);
             lstats.unique_fps.store(double(uf - last_unique) / dt);
+            lstats.generated_fps.store(gen_fps);
+            lstats.gen_shown_fps.store(gen_shown);
             lstats.present_fps.store(double(pf - last_presented) / dt);
             lstats.source_fps.store(cad.valid ? cad.source_fps : 0.0);
             lstats.latency_ms.store(renderer.latencyMs());

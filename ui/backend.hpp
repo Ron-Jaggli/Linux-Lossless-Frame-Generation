@@ -14,6 +14,8 @@ class Backend : public QObject {
     Q_PROPERTY(double captureFps MEMBER m_captureFps NOTIFY statsChanged)
     Q_PROPERTY(double uniqueFps MEMBER m_uniqueFps NOTIFY statsChanged)
     Q_PROPERTY(double presentFps MEMBER m_presentFps NOTIFY statsChanged)
+    Q_PROPERTY(double generatedFps MEMBER m_generatedFps NOTIFY statsChanged)
+    Q_PROPERTY(double genShownFps MEMBER m_genShownFps NOTIFY statsChanged)
     Q_PROPERTY(double sourceFps MEMBER m_sourceFps NOTIFY statsChanged)
     Q_PROPERTY(double latencyMs MEMBER m_latencyMs NOTIFY statsChanged)
     Q_PROPERTY(bool dmabuf MEMBER m_dmabuf NOTIFY statsChanged)
@@ -37,6 +39,7 @@ public:
     Q_INVOKABLE void setOverlay(bool b) { send(QString("set overlay %1").arg(b ? 1 : 0)); }
     Q_INVOKABLE void setFullscreen(bool b) { send(QString("set fullscreen %1").arg(b ? 1 : 0)); }
     Q_INVOKABLE void setSceneCut(int pct) { send(QString("set scenecut %1").arg(pct)); }
+    Q_INVOKABLE void setDedup(int s) { send(QString("set dedup %1").arg(s)); }
     Q_INVOKABLE void setUpscale(bool b) { send(QString("set upscale %1").arg(b ? 1 : 0)); }
     Q_INVOKABLE void setA4kStrength(double v) { send(QString("set a4kstrength %1").arg(v, 0, 'f', 2)); }
     Q_INVOKABLE void setA4kSharpness(double v) { send(QString("set a4ksharpness %1").arg(v, 0, 'f', 2)); }
@@ -49,8 +52,8 @@ signals:
     // Emitted once per connection with the engine's actual settings, so the
     // UI can initialise its controls instead of showing widget defaults.
     void stateSync(bool fg, int multiplier, double flow, QString present,
-                   bool overlay, bool fullscreen, int scenecut, bool upscale,
-                   double a4kStrength, double a4kSharpness);
+                   bool overlay, bool fullscreen, int scenecut, int dedup,
+                   bool upscale, double a4kStrength, double a4kSharpness);
 
 private slots:
     void onConnected();
@@ -70,6 +73,7 @@ private:
     bool m_connected = false;
 
     double m_captureFps = 0, m_uniqueFps = 0, m_presentFps = 0;
+    double m_generatedFps = 0, m_genShownFps = 0;
     double m_sourceFps = 0, m_latencyMs = -1;
     bool m_dmabuf = false, m_interpolating = false;
     QString m_pattern = "-", m_device = "-";

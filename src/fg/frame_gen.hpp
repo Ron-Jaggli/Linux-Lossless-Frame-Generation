@@ -3,6 +3,7 @@
 #include "fg/exchange.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -49,6 +50,12 @@ public:
     bool interpolating() const { return ctx_backend_ != nullptr; }
     int multiplier() const { return multiplier_; }
 
+    // Lifetime counts of interpolated frames: how many the backend produced,
+    // and how many actually reached the screen (they differ when the source
+    // stalls or a scene cut drops them).
+    uint64_t generatedProduced() const { return gen_produced_; }
+    uint64_t generatedPresented() const { return gen_presented_; }
+
     // Copies a freshly captured unique frame into the next source slot, kicks
     // off backend generation for the (previous, current) pair, waits for the
     // interpolated frames, and updates the display sequence (previous real +
@@ -92,6 +99,9 @@ private:
     VkCommandPool cmd_pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
+
+    std::atomic<uint64_t> gen_produced_{0};
+    std::atomic<uint64_t> gen_presented_{0};
 
     uint64_t idx_ = 1;   // next timeline value the app will signal (lockstep
                          // with the backend's own idx, both start at 1)
