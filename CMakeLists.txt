@@ -44,6 +44,7 @@ add_executable(lsfg-cap
     src/capture.cpp
     src/cadence.cpp
     src/control.cpp
+    src/shell.cpp
     src/renderer.cpp
     src/fg/frame_gen.cpp
     src/fg/exchange.cpp

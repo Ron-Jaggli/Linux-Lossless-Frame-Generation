@@ -5,6 +5,27 @@
 
 namespace lsfg {
 
+// Upscale presets: an output size plus tuning suited to that scale factor.
+// Shared by the CLI parser and the interactive shell so they cannot drift.
+struct Preset {
+    int w = 0, h = 0;      // 0 = keep the current window size
+    float strength = 0.4f;
+    float sharpness = 0.35f;
+};
+
+inline bool lookupPreset(const std::string& name, Preset& out) {
+    if (name == "720p-1440p")       out = {2560, 1440, 0.55f, 0.45f};
+    else if (name == "1080p-4k")    out = {3840, 2160, 0.55f, 0.45f};
+    else if (name == "1080p-1440p") out = {2560, 1440, 0.35f, 0.30f};
+    else if (name == "1440p-4k")    out = {3840, 2160, 0.40f, 0.35f};
+    else if (name == "sharpen")     out = {0, 0, 0.20f, 0.50f};
+    else return false;
+    return true;
+}
+
+inline const char* kPresetNames =
+    "720p-1440p, 1080p-4k, 1080p-1440p, 1440p-4k, sharpen";
+
 struct Options {
     int multiplier = 2;          // frame-gen multiplier (unused until milestone 3)
     bool fullscreen = false;
@@ -18,6 +39,7 @@ struct Options {
     bool validate = false;       // enable Vulkan validation layers
     bool verbose = false;
     bool no_restore = false;     // ignore saved portal restore token
+    bool shell = false;          // interactive prompt on stdin (default: no args)
 
     // frame generation (milestone 3)
     bool frame_gen = false;      // enable LSFG interpolation

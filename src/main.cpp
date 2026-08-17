@@ -6,6 +6,7 @@
 #include "options.hpp"
 #include "portal.hpp"
 #include "renderer.hpp"
+#include "shell.hpp"
 #include "vk/context.hpp"
 #include "vk/frame_pool.hpp"
 
@@ -31,6 +32,9 @@ static void printUsage() {
         "lsfg-cap - capture a window and re-present it (frame generation soon)\n"
         "\n"
         "usage: lsfg-cap [options]\n"
+        "\n"
+        "Run with no options for an interactive shell (type 'help' there).\n"
+        "\n"
         "  -m, --multiplier N       frame-gen multiplier (parsed; active in milestone 3)\n"
         "  -f, --fullscreen         start fullscreen (F toggles at runtime)\n"
         "      --overlay            borderless always-on-top fullscreen takeover\n"
@@ -53,6 +57,7 @@ static void printUsage() {
         "                             1440p-4k, sharpen\n"
         "      --a4k-strength F     line thinning strength 0..1 (default 0.40)\n"
         "      --a4k-sharpness F    detail restoration 0..1 (default 0.35)\n"
+        "  -i, --shell              interactive shell (default when no options)\n"
         "      --no-restore         always show the window picker\n"
         "      --validate           enable Vulkan validation layers\n"
         "  -v, --verbose            debug logging\n"
@@ -96,6 +101,7 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {"drm-test-seconds", required_argument, nullptr, 1002},
         {"no-dmabuf", no_argument, nullptr, 1003},
         {"no-restore", no_argument, nullptr, 1004},
+        {"shell", no_argument, nullptr, 'i'},
         {"validate", no_argument, nullptr, 1005},
         {"no-dedup", no_argument, nullptr, 1006},
         {"dedup-sensitivity", required_argument, nullptr, 1019},
@@ -115,10 +121,11 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         {nullptr, 0, nullptr, 0},
     };
     int c;
-    while ((c = getopt_long(argc, argv, "m:fvh", long_opts, nullptr)) != -1) {
+    while ((c = getopt_long(argc, argv, "m:fvhi", long_opts, nullptr)) != -1) {
         switch (c) {
         case 'm': opts.multiplier = std::atoi(optarg); break;
         case 'f': opts.fullscreen = true; break;
+        case 'i': opts.shell = true; break;
         case 'v': opts.verbose = true; break;
         case 1000: opts.present_mode = optarg; break;
         case 1001: opts.drm_test = true; break;
@@ -137,29 +144,17 @@ static bool parseArgs(int argc, char** argv, Options& opts) {
         case 1013: opts.control_socket = optarg; break;
         case 1014: opts.upscale = true; break;
         case 1017: {
-            // Presets pick an output resolution plus tuning suited to the
-            // scale factor; bigger jumps want stronger line work.
-            std::string p = optarg;
-            opts.upscale = true;
-            if (p == "720p-1440p") {
-                opts.out_w = 2560; opts.out_h = 1440;
-                opts.a4k_strength = 0.55f; opts.a4k_sharpness = 0.45f;
-            } else if (p == "1080p-4k") {
-                opts.out_w = 3840; opts.out_h = 2160;
-                opts.a4k_strength = 0.55f; opts.a4k_sharpness = 0.45f;
-            } else if (p == "1080p-1440p") {
-                opts.out_w = 2560; opts.out_h = 1440;
-                opts.a4k_strength = 0.35f; opts.a4k_sharpness = 0.30f;
-            } else if (p == "1440p-4k") {
-                opts.out_w = 3840; opts.out_h = 2160;
-                opts.a4k_strength = 0.40f; opts.a4k_sharpness = 0.35f;
-            } else if (p == "sharpen") {
-                opts.a4k_strength = 0.20f; opts.a4k_sharpness = 0.50f;
-            } else {
-                std::fprintf(stderr, "unknown preset '%s'\n", p.c_str());
+            Preset p;
+            if (!lookupPreset(optarg, p)) {
+                std::fprintf(stderr, "unknown preset '%s'\n", optarg);
                 printUsage();
                 return false;
             }
+            opts.upscale = true;
+            opts.a4k_strength = p.strength;
+            opts.a4k_sharpness = p.sharpness;
+            opts.out_w = p.w;
+            opts.out_h = p.h;
             break;
         }
         case 1015: opts.a4k_strength = std::atof(optarg); break;
@@ -217,6 +212,13 @@ static int run(const Options& opts) {
                   ctx.device_name.c_str());
     if (!opts.control_socket.empty())
         control.start(opts.control_socket, live, lstats);
+
+    Shell shell;
+    if (opts.shell) {
+        if (!opts.verbose)
+            g_log_level = LogLevel::Warn; // keep the prompt readable
+        shell.start(live, lstats);
+    }
 
     std::atomic<bool> session_closed{false};
     PortalSession portal;
@@ -558,6 +560,7 @@ static int run(const Options& opts) {
     }
 
     capture.stop();
+    shell.stop();
     renderer.setUpscaler(nullptr);
     upscaler.destroy(ctx);
     if (fg_active)
@@ -572,6 +575,8 @@ static int run(const Options& opts) {
 
 int main(int argc, char** argv) {
     lsfg::Options opts;
+    if (argc == 1)
+        opts.shell = true; // bare invocation: interactive
     if (!lsfg::parseArgs(argc, argv, opts))
         return 0;
     if (opts.verbose)
