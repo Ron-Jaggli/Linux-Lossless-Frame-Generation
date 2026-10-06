@@ -54,10 +54,16 @@ Clone with submodules — the LSFG backend is vendored from lsfg-vk:
 git clone --recurse-submodules https://github.com/Ron-Jaggli/Linux-Lossless-Frame-Generation
 ```
 
-On an immutable distro (Bazzite/Silverblue), build inside a distrobox:
+On an immutable distro (Bazzite/Silverblue), build inside a distrobox — and
+**match the container's Fedora release to the host's**. Qt's QML libraries link
+private API that is versioned per Qt minor release, so a control panel built
+against a different Qt than the host runs will fail at launch with
+`version 'Qt_6.X_PRIVATE_API' not found`. Check with `rpm -q qt6-qtbase` on the
+host and use the matching `fedora-toolbox` tag. (The engine itself only uses
+stable APIs and is not affected.)
 
 ```sh
-distrobox create --name lsfg-dev --image registry.fedoraproject.org/fedora-toolbox:43 --nvidia --yes
+distrobox create --name lsfg-dev --image registry.fedoraproject.org/fedora-toolbox:44 --nvidia --yes  # match your host
 distrobox enter lsfg-dev -- sudo dnf install -y gcc-c++ cmake ninja-build \
     pipewire-devel vulkan-loader-devel vulkan-headers SDL3-devel \
     libportal-devel glib2-devel
